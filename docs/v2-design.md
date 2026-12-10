@@ -1,0 +1,1403 @@
+# MyChat v2 — 设计文档
+
+> 状态：草案第 3 版。已经过一次自审（第 2 版）和三路独立审核（安全、一致性、可行性，第 3 版），评审记录见第十部分。评审通过前不写代码。
+> 分支：`v2`（从 `v1` 拉出；`v1` 继续维护线上 v1.5）
+> SDK 基准版本：`@anthropic-ai/claude-agent-sdk@0.3.331`（2026-11-23 发布，锁定精确版本）
+
+## 第一部分：目标与范围
+
+### 1.1 目标
+
+把 MyChat 从"能和 Claude 聊天"升级为**体验接近原生、专注于远程控制 Claude Code 的 App**：回复逐字流出、权限审批真正生效、多会话、多项目、图片/文件双向传输、语音输入，并且在 WS 明文的前提下做到**带身份认证的端到端安全**。
+
+### 1.2 已确定的决策
+
+| # | 决策 | 结论 |
+|---|---|---|
+| D1 | Mac 端如何调用 Claude | **Claude Agent SDK**，使用 **API key** 认证，按用量计费 |
+| D2 | 发布节奏 | **分批**：v2.0 → v2.1 → v2.2，每批可独立发布 |
+| D3 | 兼容性 | App 与 Agent **一起升级**，v2 Agent 不支持 1.x APK，但要能给旧 App 回升级提示（见 3.7） |
+| D4 | 分支 | 新建 `v2` 分支开发，`v1` 保持维护 |
+| D5 | 传输层 | **保持 WS 明文**；安全性由带身份认证的 E2E 保证（见第三部分） |
+| D6 | 语音输入 | **Android 系统自带语音识别**（SpeechRecognizer） |
+| D7 | 允许访问的根目录 | **整个主目录 `~/`**，敏感路径强制拒绝（见 3.8） |
+| D8 | 单日费用上限 | **$5**，可配置 |
+| D9 | 默认模型 | **`claude-opus-5-5`**，可在 App 中切换 |
+| D10 | 测试费用 | **所有自动化测试和真机联调都不调用真实 API、不产生费用**（假 SDK，见 9.1） |
+| D11 | relay 改动 | **允许最小改动**：只在转发白名单里加 4 种握手/配对消息类型，传输方式不变（见 3.7） |
+| D12 | Claude Code 设置文件 | **首次使用时确认**：项目和用户设置文件里的放行规则、hooks、MCP 服务器，首次遇到或内容变化时推到手机确认（见 3.10） |
+| D13 | Bash 沙盒 | **默认关闭**，可按会话开启；关闭时敏感目录对 Bash 只能尽力拦截（残余风险见 3.14） |
+| D14 | 切到"全部放行"时已挂起的审批 | **自动全部批准**，但切换确认框会列出将被批准的操作，并要求解锁手机（见 3.11） |
+| D15 | 费用达到上限时排队中的消息 | **直接拒绝**，提高上限后不自动重发，由用户手动重试 |
+| D16 | 同时在线的手机 | **同一时间只允许一台**；新手机握手成功后，旧连接被踢下线（见 5.3） |
+| D17 | 身份密钥算法 | Mac 和手机统一用 **P-256 ECDSA**（Android 9 不支持 Ed25519，见 3.2） |
+
+### 1.3 不做的功能
+
+| 功能 | 原因 |
+|---|---|
+| 实时语音对话（边说边听、可打断） | 链路长，延迟数秒，体验无法做好 |
+| 同步 claude.ai 账号数据（聊天记录、Projects、记忆） | 没有公开接口 |
+| App 内 claude.ai 账号登录 | 官方不允许第三方产品提供 claude.ai 登录 |
+| FCM 推送（App 被杀后推送） | 国内基本不可用，继续用前台服务保活 |
+| 照搬官方 App 的视觉/Logo/配色 | 官方品牌规范要求自有品牌 |
+| 多用户 / 多台 Mac | 当前一对一架构足够 |
+| 完整 Artifacts（可交互、版本管理） | 成本高；只做"在 App 内打开生成的文件" |
+| 采用 Noise 协议库 | 需要 X25519 静态密钥，Android Keystore 要 API 33+ 才支持，项目 minSdk 28；Java 端库维护偏弱。改用标准 SIGMA-I 握手（见 3.4） |
+
+## 第二部分：总体架构
+
+```
+┌──────────────┐  WS(明文) + 认证 E2E  ┌──────────────┐  WS(明文) + 认证 E2E  ┌────────────────────────────┐
+│ Android App  │ ◄───────────────────► │    Relay     │ ◄───────────────────► │ Mac Agent (Node.js)        │
+│ Compose UI   │                       │ 白名单 +4 类型 │                       │  ├─ Identity / PairingStore │
+│ Room v2      │                       └──────────────┘                       │  ├─ Handshake (SIGMA-I)    │
+│ Keystore 身份 │                                                              │  ├─ ReliableChannel        │
+│ SpeechRecog. │                                                              │  ├─ SessionManager         │
+└──────────────┘                                                              │  │   └─ N × SDK query()    │
+                                                                              │  ├─ ApprovalBroker         │
+                                                                              │  ├─ SettingsTrust          │
+                                                                              │  ├─ PathGuard              │
+                                                                              │  ├─ FileTransfer           │
+                                                                              │  ├─ CostGuard              │
+                                                                              │  ├─ ControlSocket (本地IPC) │
+                                                                              │  └─ store (SQLite)         │
+                                                                              └────────────────────────────┘
+```
+
+- **relay**：只转发，看不到业务内容。v2 唯一的改动是在 `server.js` 的转发白名单里加 `hello`、`hello_ack`、`hello_fin`、`hello_reject`、`pair_request`、`pair_result` —— 共 6 个类型名（其中 `hello_fin`、`hello_reject` 是三步握手需要的，相比第 2 版的 4 个多了 2 个）。ws 默认 `maxPayload` 100 MiB，足够。
+- **Agent 进程**：继续用 CommonJS；SDK 只提供 ESM，所以用 `await import('@anthropic-ai/claude-agent-sdk')` 动态加载。
+- **Agent 的 SDK 依赖**：
+  - peer 依赖 `@anthropic-ai/sdk`、`@modelcontextprotocol/sdk`、`zod` 都要锁定版本；
+  - 原生二进制是可选依赖（`@anthropic-ai/claude-agent-sdk-darwin-arm64`），安装时**不能**用 `--omit=optional`。
+- **Mac 硬件**：Mac mini M4、32 GB 内存。按官方建议，每个会话起步约 1 GiB，3 个会话没有压力。
+
+## 第三部分：安全设计（v2.0 必做）
+
+### 3.1 现有缺陷
+
+v1 的握手是**裸 ECDH**，没有签名，也不校验公钥。再加上 WS 明文、relay 登录密码明文传输，**能看到网络流量的人或掌握 relay 的人都可以做中间人攻击**。v2 让手机能真正批准命令、下载文件，这个缺陷会变成"远程控制你的 Mac"，必须在 v2.0 修掉。
+
+### 3.2 密码学套件
+
+| 用途 | 算法 | 说明 |
+|---|---|---|
+| 身份签名（长期） | **P-256 ECDSA + SHA-256** | Mac 私钥存 macOS 钥匙串；手机私钥在 Android Keystore 中生成，不可导出。签名统一编码为 **r‖s 各 32 字节**（不用 DER） |
+| 临时密钥协商 | **P-256 ECDH** | 用软件实现（手机端用 JCA，Mac 端用 Node `crypto`），**收到的公钥必须校验在曲线上、不是无穷远点**（v1 的 `ECDHCrypto.kt` 没有校验，要补上） |
+| 密钥派生 | **HKDF-SHA256** | 用于握手密钥和传输密钥，两个方向的密钥分开 |
+| 加密 | **AES-256-GCM** | nonce = 4 字节方向标记 ‖ 8 字节计数器（见 3.5） |
+| 配对 MAC | **HMAC-SHA256** | 密钥是二维码里的 256 位随机数 K |
+
+为什么不用 Ed25519 / X25519：项目 minSdk 是 28（Android 9）。Keystore 要到 API 33 才支持 Ed25519/X25519，并且依赖硬件 KeyMint 版本。P-256 在 API 23+ 都能用，Node 也原生支持。
+
+### 3.3 设备配对
+
+**Mac 身份**：首次运行时生成 P-256 身份密钥对，私钥写入钥匙串。写入方式是通过 `security -i` 的标准输入传命令，**不把私钥放在命令行参数里**，因为命令行参数用 `ps` 就能看到。
+
+**流程**：
+
+1. 你在 Mac 上运行 `node agent.js pair`。Agent 生成：
+   - `pairId`（128 位随机数）
+   - **K**（256 位随机数，作为配对密钥）
+   - 有效期 5 分钟
+
+   终端显示二维码，内容为：`{pairId, K, macFp: SHA-256(Mac 身份公钥) 完整 32 字节, relay}`。
+2. App 扫码，用 Keystore 生成（或读取）身份密钥，然后发送 `pair_request`：
+   - `pairId, appPub, deviceName`
+   - `mac = HMAC(K, "mychat-pair-v2" ‖ pairId ‖ macFp ‖ appPub ‖ deviceName)`
+   - `sig = Sign_app(同样内容)`：证明私钥确实在这部手机上
+3. Agent 校验 MAC 和签名，然后在**终端显示设备名和 App 公钥指纹（前 16 个十六进制字符）**，等你**输入 y 确认**。这样即使二维码被别人拍到，没有你在 Mac 前确认也配不上。
+4. 确认后 Agent 回 `pair_result`：
+   - `ok, macPub`
+   - `sig = Sign_mac("mychat-pair-result" ‖ pairId ‖ SHA-256(appPub) ‖ ok)`
+   - `mac = HMAC(K, 同上)`
+
+   App 校验 `SHA-256(macPub) == 二维码中的 macFp`，以及签名和 MAC。三项都通过才保存 Mac 公钥。
+5. **配对码只能用一次**。5 分钟过期，或成功、失败锁定之后都会作废。**只有格式合法但 MAC 错误的请求才计入失败次数**，3 次后锁定。重新运行 `pair` 会让旧的配对码作废。
+
+**配对记录完整性**：已配对设备列表存在 `~/.mychat/paired.json`，用钥匙串里的 HMAC 密钥签名。Agent 启动时校验签名，**校验失败就拒绝所有连接**并写日志。这样可以防止 Claude 用 Bash 改写这个文件、植入攻击者的公钥。
+
+### 3.4 握手（SIGMA-I，三条消息）
+
+```
+App → Mac  hello      { versions:[2], deviceId, eA, nA }
+Mac → App  hello_ack  { v: 2, eM, nM, box: Enc(k_hs_m2a, { macId, sigM(TH2) }) }
+App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
+```
+
+- `eA` / `eM`：临时 P-256 公钥（已做曲线校验）；`nA` / `nM`：各 32 字节随机数。
+- `deviceId` = SHA-256(appPub) 的前 16 字节，用于找到对应的已配对公钥。这会暴露"哪台设备在连"这一元数据，单用户场景下可以接受。
+- 共享秘密 `ss = ECDH(eA, eM)`。
+- **转录哈希**：
+  - `TH2 = SHA-256("mychat-hs-v2" ‖ hello 原始字节 ‖ hello_ack 中除 box 外的原始字节)`
+  - `TH3 = SHA-256(TH2 ‖ hello_ack 原始字节)`
+- **握手密钥**：`k_hs_a2m, k_hs_m2a = HKDF(ss, salt = nA ‖ nM, info = "mychat hs" ‖ TH2)`。
+- **传输密钥**：`k_a2m, k_m2a = HKDF(ss, salt = nA ‖ nM, info = "mychat traffic" ‖ TH3)`。
+- **连接 ID**：`connId = TH3` 的前 16 字节。
+- **防降级**：`versions` 列表包含在 TH2 里，并且被 Mac 签名，中间人改不了。
+- **旧会话只在收到并校验通过 `hello_fin` 之后才被替换**。relay 重放旧的 `hello` 只会得到一个失败的握手，不会把现有连接挤掉。
+- **握手失败**：
+  - Agent 回 `hello_reject`：`{reason: unpaired | bad_sig | version, supported:[2], nA, sig: Sign_mac("mychat-reject" ‖ reason ‖ nA)}`。
+  - App 只有在 `hello_reject` 的签名验证通过时，才相信其中的原因（例如"未配对"）。
+  - **未经认证的错误**（签名错误、格式错误、超时）只计数，然后进入退避重试，**不进入终止状态**，防止 relay 伪造错误消息把 App 锁死（见 11.1）。
+
+### 3.5 传输层
+
+- **加密帧**：`{type:'encrypted', payload: base64(nonce ‖ ciphertext ‖ tag)}`。
+- **nonce**：`方向标记(4 字节: "A2M\0" 或 "M2A\0") ‖ 计数器(8 字节，大端，从 0 开始)`。**接收方要求计数器严格每次 +1**，否则立即断开连接，这样同一连接内的重放、重排、丢帧都能检测到。
+- **AAD**：`方向标记 ‖ connId`。
+- **计数器上限**：达到 2^32 时主动重新握手（实际用不到）。
+- **心跳**：加密的 `ping` / `pong`，每 25 秒一次，60 秒收不到就断开。双方都按这个规则。
+- 业务层的 `seq` / `cid` 只用于**跨连接**去重和补发（见 5.3）。
+
+### 3.6 relay 账号密码
+
+继续保留，作为能不能连上 relay 的第一道门槛。它是明文传输的，被截获后攻击者可以登录 relay、挤掉你的连接（DoS），但**拿不到任何业务数据，也无法和 Agent 建立会话**。这一点列为接受的残余风险（见 3.14）。
+
+### 3.7 版本兼容与降级防护
+
+- relay 白名单新增 6 个类型（见第二部分），v1 的 `key_init`、`key_response` 继续保留，只用于给旧 App 回提示。
+- **Agent 的 v1 代码路径**：收到 v1 握手后完成裸 ECDH，然后**只回复一段固定的升级提示**（`chat_reply` + `chat_complete`），随即断开。这条路径**不处理任何命令**，不读写会话，也不影响 v2 的状态。
+- **v2 App 永远不会回退到 v1 握手**。
+
+### 3.8 路径保护（PathGuard）
+
+根目录是整个 `~/`，所以要有强制拒绝列表，并且要防住 macOS 特有的绕过方式。
+
+**数据目录拆分**（避免"拒绝 `~/.mychat` 但上传目录除外"这种写不出来的例外规则）：
+
+| 目录 | 内容 | 是否在拒绝列表里 |
+|---|---|---|
+| `~/.mychat/` | 配置、SQLite、paired.json、日志、控制套接字 | **是**（整个目录） |
+| `~/.mychat-files/uploads/<sid>/` | 手机上传的文件 | 否；通过 `additionalDirectories` 让 Claude 读取 |
+| `~/.mychat-files/images/<sid>/` | 聊天图片原图和缩略图 | 否 |
+
+`<sid>` 必须匹配 UUID 正则表达式，`fileId` 也一样，防止用 `../` 跳出目录。
+
+**默认拒绝列表**：
+- SSH、GPG：`~/.ssh`、`~/.gnupg`
+- 云服务和开发凭据：`~/.aws`、`~/.kube`、`~/.docker/config.json`、`~/.netrc`、`~/.git-credentials`、`~/.npmrc`、`~/.pypirc`
+- 配置目录：`~/.config`（整体）
+- shell 历史：`~/.zsh_history`、`~/.bash_history`
+- Claude 和 MyChat：`~/.claude.json`、`~/.claude/.credentials*`、`~/.mychat`
+- 系统和应用数据：`~/Library/Keychains`、`~/Library/Cookies`、`~/Library/Messages`、`~/Library/Mail`、`~/Library/Safari`
+- 浏览器配置：`~/Library/Application Support/Google/Chrome`、`~/Library/Application Support/Firefox`
+- 微信：`~/Library/Containers/com.tencent.xinWeChat`
+
+可以在 Agent 配置中增加。
+
+**App 侧操作的检查方法**（适用于 `dir_list`、文件下载、上传落盘）：
+
+1. 规范化：先把路径转成 NFC，再用 `realpath` 解析；然后用**带分隔符的前缀判断**确认在根目录内（`/Users/alex/` 而不是 `/Users/alex`，防止 `/Users/alex2` 被误判为通过）。
+2. **按 inode 比较，不按字符串比较**：
+   - 启动时记录每个拒绝列表根目录的 `(dev, ino)`；
+   - 检查时从目标逐级向上，对每一级父目录做 `stat`，只要和任何拒绝根目录的 `(dev, ino)` 相同就拒绝；
+   - APFS 不区分大小写，也不区分 Unicode 规范化形式，所以 `~/.SSH` 解析到的仍然是同一个 inode，同样会被拒绝。
+3. **防止检查完到使用前被替换（TOCTOU）**：
+   - 读取时用 `O_RDONLY | O_NOFOLLOW` 打开文件，然后 `fstat` 得到 `(dev, ino)`，再对路径重新 `realpath` 和 `stat` 并比对，不一致就拒绝；
+   - 写入时用 `O_CREAT | O_EXCL | O_NOFOLLOW`。
+4. **硬链接**：普通文件 `nlink > 1` 时直接拒绝，因为硬链接可以让敏感文件出现在允许的目录里。
+
+**Claude 的工具调用**：
+- 通过 `disallowedTools` 为每个拒绝路径下发 `Read(//绝对路径/**)` 和 `Edit(//绝对路径/**)` 两条规则。
+  - Read 规则会同时拦住 Edit/Write，但拦不住 NotebookEdit，所以 Edit 规则也要保留。
+  - 这些规则在 `bypassPermissions` 模式下同样生效。
+  - 规则匹配是否区分大小写**待确认**（V5）；如果区分，就额外下发常见的大小写变体。
+- **对 Bash 只是尽力拦截**：SDK 能识别 `cat`、`head`、`tail`、`sed`、`tee` 和重定向，但**拦不住** `python -c "open(...)"` 这类由脚本自己打开文件的情况。
+  - 按决策 D13，沙盒默认关闭，所以这是**已知的残余风险**（见 3.14）。
+  - App 在新建会话时可以勾选"开启 Bash 沙盒"（SDK 的 `sandbox` 选项）。开启后由系统层面阻止访问拒绝列表中的路径。
+
+**cwd 为 `~/` 时**：工作目录内的文件读取默认不经审批，所以选择 `~/` 作为工作目录时会二次确认，并在聊天页顶部常驻提示。
+
+### 3.9 API key 保护
+
+- 存在钥匙串中，启动时读取。SDK 的 `env` 选项会**整体替换**子进程环境，所以按下面的方式传入：
+  ```js
+  env: { ...process.env, ANTHROPIC_API_KEY: key, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }
+  ```
+  - `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` 是官方开关：从 Bash、hooks、MCP 子进程的环境里去掉 `ANTHROPIC_API_KEY` 等凭据，Claude Code 主进程自己仍然保留。**原设计用 hook 拦截的方案作废**，待验证项 V1 关闭。
+- 创建 query 后调用 `accountInfo()`，**确认 `apiKeySource === 'ANTHROPIC_API_KEY'`，不一致就拒绝启动会话**，并在日志里说明。这个调用读取的是启动时的初始化结果，不会发起模型请求。
+- 日志中只记录 key 的末 4 位。
+- 建议在 Anthropic Console 给这个 key 设置月度消费上限，作为最后一道防线。
+
+### 3.10 设置文件的首次确认（SettingsTrust）
+
+按决策 D12，Claude Code 的设置文件可以加载，但**首次遇到或内容变化时必须由你在手机上确认**。原因是：任何克隆下来的仓库都可以自带 `.claude/settings.json`，里面的 hooks 会直接执行命令，放行规则会绕过手机审批。
+
+- **检查范围**（每次启动会话前）：
+  - `~/.claude/settings.json`（user 来源）
+  - `<cwd>/.claude/settings.json`（project 来源）
+  - `<cwd>/.claude/settings.local.json`（local 来源）
+
+  三个文件按**规范化路径**去重：cwd 为 `~/` 时，project 来源的文件就是 user 来源的文件，只确认一次。
+- **提取并推送给手机的内容**（`settings_review`）：
+  - 放行规则（allow / ask / deny）
+  - hooks（事件名 + 完整命令）
+  - MCP 服务器（命令或 URL）
+  - plugins 和 mods
+  - 是否存在 CLAUDE.md（只显示路径和大小。它只是给 Claude 的说明，不会直接执行命令，但可能含有提示注入）
+- **确认结果**按"文件路径 + SHA-256"保存在 Agent 的 SQLite 中。
+  - 已确认且哈希没变：直接加载。
+  - 拒绝：这个来源本次不加载（`settingSources` 中去掉它）。
+  - 未确认：会话停在"等待确认设置"状态，不启动（见 11.10）。
+- **会话运行中设置文件被修改**（用 `fs.watch` 监视，并在每轮开始前重新计算哈希）：
+  - 如果正在执行，先中断当前这一轮；
+  - 关闭 query，会话回到"等待确认设置"状态，推送新的 `settings_review`。
+- 下面这些内容无论怎么设置都会被 Claude Code 加载，无法通过 `settingSources` 排除：托管策略、`~/.claude.json`。所以 `~/.claude.json` 列入拒绝列表，防止被 Claude 修改。自动记忆用 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` 关闭（见 3.9）。
+
+### 3.11 审批的完整性
+
+- **请求标识**：`reqId` 用 128 位随机数；协议中加入 `agentEpoch`（Agent 数据库首次创建时生成的随机数，见 5.3）。epoch 变化时，App 清空 `answered_requests`，避免把旧答案套到新请求上。
+- **绑定命令内容**：
+  - `permission_request` 带 `inputHash = SHA-256(规范化 JSON(input))`，App 的响应必须原样带回，Agent 校验一致才接受；
+  - Agent **只使用自己保存的原始 input** 作为 `updatedInput`，不用 App 传回来的内容；
+  - AskUserQuestion 是例外，只合并 App 传回的 `answers` / `response` 字段。
+- **总是允许**：App 只传 suggestion 的**序号**，Agent 从自己保存的那份 suggestions 里取。
+- **显示**：
+  - 审批里给**完整 input，不截断**，超过 64 KB 时只允许"拒绝"；
+  - 高亮不可见字符和控制字符（`\r`、ANSI 转义、双向控制字符、零宽字符），出现时显示警告；
+  - 命令和文件路径放在最显眼的位置；Bash 的 `description` 标注为"Claude 的说明（未验证）"。
+- **通知栏操作**：
+  - "拒绝"锁屏可用；
+  - "允许"在 **API 31+** 上用 `setAuthenticationRequired(true)`，要先解锁才生效；
+  - 在 **API 28–30** 上，"允许"改为打开一个 Activity，先调用 `KeyguardManager.requestDismissKeyguard` 解锁，解锁成功后再提交。
+- **切到"全部放行"时自动批准挂起的审批**（决策 D14）：
+  - App 的确认框列出"将同时批准的 N 个操作"（工具名 + 命令或路径），并要求先解锁手机；
+  - Agent 收到 `set_mode {bypassPermissions, approvePending: true}` 后，对该会话所有 PENDING 的审批返回 allow（用 Agent 自己保存的 input），然后才切换模式；
+  - AskUserQuestion 不会被自动批准，因为它需要你给出答案，仍然保持挂起。
+
+### 3.12 解除配对、密钥轮换与丢失恢复
+
+- **本地控制套接字**：`~/.mychat/agent.sock`（权限 0600）。`agent.js pair`、`agent.js unpair`、`agent.js rotate-identity` 这几个命令都通过它通知正在运行的守护进程。
+- **`unpair <设备>`**：守护进程立即断开该设备的连接，取消所有挂起审批，清空发给它的 outbox 和 cid 记录，并从 paired.json 中删除。
+- **App 端解除配对**：发送加密的 `unpair` 消息，然后删除 Keystore 密钥、Room 数据库和保存的 relay 密码。
+- **`rotate-identity`**：生成新的 Mac 身份密钥，清空 paired.json。之后所有设备都需要重新配对。
+- **手机丢失时**：在 Mac 上执行 `node agent.js unpair <设备名>`。这个步骤写进 README。
+
+### 3.13 本地数据保护
+
+- **Agent**：启动时设 `umask 077`；`~/.mychat` 和 `~/.mychat-files` 目录权限 0700、文件权限 0600。启动时修正已有文件的权限（实测现有 `~/.mychat` 是 755/644）。
+- **outbox**：明文事件在 SQLite 中最多保留 7 天，这是可靠补发需要的。它受文件权限保护，也受 PathGuard 保护，Claude 读不到。
+- **App**：
+  - `allowBackup=false`，并配置 `dataExtractionRules` 排除数据库和 SharedPreferences；
+  - relay 密码用 Keystore 生成的 AES 密钥加密后再保存（现在是明文存在 SharedPreferences 里）；
+  - Room 数据库加密（SQLCipher）作为 v2.2 的可选项。
+
+### 3.14 接受的残余风险
+
+| 风险 | 说明 |
+|---|---|
+| relay 或网络攻击者造成 DoS | 可以丢弃消息、挤掉连接，导致无法使用，但读不到也改不了内容 |
+| 流量元数据 | relay 能看到连接时间、消息大小、`deviceId` |
+| relay 密码被截获 | 只能登录 relay，无法和 Agent 建立会话 |
+| 沙盒关闭时 Bash 读取敏感文件 | 拒绝规则对 Bash 只是尽力拦截。缓解：default 模式下，Bash 命令本来就需要手机审批；需要更强保护时按会话开启沙盒 |
+| "全部放行"模式 | Claude 可以不经审批执行任何操作（拒绝规则除外）。缓解：二次确认、常驻红色提示 |
+| CLAUDE.md 中的提示注入 | CLAUDE.md 只是给 Claude 的说明，不会直接执行命令；在 default 模式下，危险操作仍然要经过审批 |
+
+## 第四部分：Mac Agent 设计
+
+### 4.1 从 `claude -p` 迁移到 Agent SDK
+
+| 能力 | v1.5（`claude -p`） | v2（Agent SDK） |
+|---|---|---|
+| 进程模型 | 每条消息新起一个进程 + `--resume` | 每个会话一个常驻 `query()`，流式输入（AsyncGenerator 产出 `SDKUserMessage`）。**生成器在会话存续期间一直保持打开**，否则出错时循环会抛异常 |
+| 逐字输出 | 无 | `includePartialMessages: true`；读取 `stream_event` 中 `content_block_delta` / `text_delta` 的 `event.delta.text`；忽略 `thinking_delta` |
+| 权限审批 | **不生效** | `canUseTool(toolName, input, {signal, suggestions, …})` 挂起等待手机响应 |
+| Claude 提问 | 无 | `canUseTool` 收到 `AskUserQuestion`，返回 `updatedInput = {questions: 原样, answers: {题目原文: label 或 label 数组}}`（用户不按题回答时用 `response`） |
+| 中断 | SIGTERM 杀进程 | `query.interrupt()`，本轮以 `error_during_execution` 结束，会话保留 |
+| 模式切换 | 下一条消息生效 | `query.setPermissionMode()` 立即生效 |
+| 切换模型 | 不支持 | `query.setModel()`；列表来自 `supportedModels()` |
+| 图片 | 存文件后让 Claude 用 Read 读取 | `image` 内容块（base64）直接放进用户消息 |
+| 历史会话 | 只有一个 | `listSessions({dir})`、`getSessionMessages(id, {limit, offset})`、`renameSession()` |
+| 工作目录 | 写死 `$HOME` | 每个会话单独设置 `cwd` |
+
+### 4.2 SDK 配置
+
+| 选项 | 值 | 原因 |
+|---|---|---|
+| `permissionMode` | **显式传入**（默认 `'default'`） | 不传时可能进入 `auto` 模式 |
+| `allowDangerouslySkipPermissions` | `true` | 只有创建时设置了，会话中途才能切到 `bypassPermissions`；不设置模式本身不会放行任何东西。同时传 `canUseTool` 时，SDK 会打印一次 `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED` 警告，可以忽略 |
+| `settingSources` | 由 SettingsTrust 决定（见 3.10） | |
+| `settings` | `{ useAutoModeDuringPlan: false }` | 否则 plan 模式下的 shell 和 WebFetch 请求会交给分类器自动处理，不会到手机 |
+| `allowedTools` | Agent 保存的"总是允许"规则 | 规则由 Agent 存在 SQLite 中，按会话 cwd 下发；**只下发带范围的条目**（如 `Bash(npm test *)`），只写工具名的条目会让该工具完全跳过审批，需要二次确认才允许 |
+| `disallowedTools` | PathGuard 生成（见 3.8） | |
+| `additionalDirectories` | `[~/.mychat-files/uploads/<sid>]` | 上传的文件可以直接读取 |
+| `env` | 见 3.9 | 去掉子进程中的凭据，关闭自动记忆 |
+| `maxBudgetUsd` | 创建 query 时设为"当日剩余额度" | 第二道费用限制（见 4.6） |
+| `sandbox` | 默认不设；会话勾选时开启 | 决策 D13 |
+| `canUseTool` | ApprovalBroker | 见 4.4 |
+| `includePartialMessages` | `true` | |
+| `cwd`、`model`、`resume` | 来自会话索引 | |
+
+**"总是允许"的保存方式**：返回 `updatedPermissions` 时，把 suggestion 的 `destination` 改写为 `session`（只在当前会话内生效），同时把规则存进 Agent 的 SQLite，以后的会话通过 `allowedTools` 下发。**不写** `settings.local.json`，因为那个文件不一定会被加载，还会在项目目录里留下文件。
+
+### 4.3 权限模式映射
+
+| App 显示 | SDK `permissionMode` | 说明 |
+|---|---|---|
+| 询问（默认） | `default` | 需要审批的调用走 `canUseTool` → 推给手机 |
+| 自动接受编辑 | `acceptEdits` | 工作目录内的文件编辑和常见文件操作自动通过，其他操作仍询问 |
+| 规划 | `plan` | 只读探索并出方案；编辑仍走审批；分类器已关闭（见 4.2） |
+| 全部放行 | `bypassPermissions` | 二次确认 + 解锁，常驻红色提示；子代理也会继承这个模式；切换时自动批准挂起的审批（见 3.11） |
+
+### 4.4 审批（ApprovalBroker）
+
+- `canUseTool` 被调用时：生成 `reqId`，保存原始 input、`inputHash`、suggestions，写入 `pendingApprovals`（内存 + SQLite），推送 `permission_request` 或 `question_request`，然后挂起等待。
+- **手机离线**：请求保留，重连后通过补发重新收到。
+- **超时**：默认 30 分钟，超时后返回 deny（message："用户未在 30 分钟内响应"），推送 `request_cancelled {timeout}`。App 显示的倒计时使用 Agent 下发的剩余秒数（`expiresInSec`），不依赖手机时钟。
+- **幂等**：同一个 reqId 只接受第一次响应，之后的响应都回复 `request_cancelled {already_resolved}`。App 在本地记录已作答的 reqId 和答案，重连后如果又收到同一个请求，自动重发答案，不重复弹窗。
+- **中断或关闭会话**：`signal` 触发后，清理该会话所有挂起请求，返回 deny，推送 `request_cancelled {interrupted | session_closed}`。
+- **Agent 重启**：挂起的 promise 无法恢复。启动时把 SQLite 中残留的请求全部标记为 ORPHANED，推送 `request_cancelled {agent_restarted}`。
+- **同一轮内的并发审批**：一轮可能同时有多个挂起请求（例如并行的工具调用）。单轮执行状态机用"挂起请求计数"表示，计数大于 0 时处于 AWAITING_USER（见 11.5）。
+
+### 4.5 会话管理（SessionManager）
+
+- **v2.0 的单会话**：App 首次配对成功后，引导你选择一个工作目录（用 `dir_list` 实现的简单目录选择器），然后创建"默认会话"。v2.0 界面只显示这一个会话，但协议和数据结构都按多会话设计。
+- **启动**：创建 `query()` 后，以 `await q.initializationResult()` 完成作为进入 IDLE 的条件。`system/init` 消息只在每轮开始时出现，不能用它判断启动完成。随后调用 `accountInfo()` 校验认证来源（见 3.9）。
+- **并发上限**：最多 3 个活跃会话（持有 query 实例的会话）。需要启动第 4 个时，从 IDLE 状态、且没有进行中文件传输的会话里，选最久未活跃的那个关闭。如果没有可以关闭的会话，该消息直接 REJECTED，返回 `error {code: 'too_many_active'}`。
+- **空闲回收**：IDLE 超过 30 分钟就关闭 query，transcript 保留；下次发消息时用 `resume` 重新打开。
+- **输入队列持久化**：已经回复过 `received` 但还没送入 SDK 的消息，存在 SQLite 中。Agent 重启后恢复这些消息，重新排队。
+- **会话索引**：存在 SQLite 的 `sessions` 表，字段有 id、title、cwd、model、mode、sandbox、createdAt、lastActiveAt、costUsd、lastQueryTotalUsd、state、crashCount。
+- **删除会话**：任何状态都可以删除（各状态下的具体处理见 11.4）。删除时取消该会话的挂起审批和文件传输；**不删除** SDK 的 transcript 文件；上传目录保留 24 小时后清理。
+- **崩溃**（v2.0 就要实现）：`query()` 抛错或底层进程退出（不管是 RUNNING 还是 IDLE 状态）都算崩溃。处理方式：
+  - 会话进入 CRASHED，取消挂起审批；
+  - 正在执行的那一轮以 `session_crashed` 结束；
+  - 下次发消息时自动 resume；
+  - 连续崩溃 3 次就进入 FAILED，提示你新建会话。成功完成一轮后，崩溃计数清零。
+- **同一会话内串行**：Claude 执行期间收到的新消息进入队列。App 显示"排队中"，并提供"撤回"（`cancel_message`）和"中断并发送"两个操作。
+  - 关于 SDK 的行为：在工具调用期间送入的消息，会在这些工具调用结束后被 Claude 读到。Agent **不会**提前把排队消息送进 SDK，而是等本轮 `result` 返回后再送，保证每条消息各自对应一轮回复。
+
+### 4.6 费用控制（CostGuard）
+
+**SDK 的费用语义**（可行性审核核实）：流式输入模式下，`result.total_cost_usd` 是**这个 query 实例到目前为止的累计费用**，不是本轮的费用；用 resume 打开的 query，第一条结果就包含会话以前的花费；崩溃时的结果可能全是 0。
+
+**计算方法**：
+- 每个会话保存 `lastQueryTotalUsd`。新建 query 时，它的初始值是：
+  - 新会话：0；
+  - resume 的会话：**会话已记录的累计费用**（因为 resume 后的第一条结果就包含以前的花费）。
+- 每轮结束时：`本轮费用 = max(0, total_cost_usd − lastQueryTotalUsd)`，然后更新 `lastQueryTotalUsd = total_cost_usd`。
+- 如果结果全是 0（崩溃），本轮费用按 0 记录，并写警告日志。
+- 本轮费用加到会话累计和当日累计里，**按本轮结束时所在的那一天**计入（跨天执行的一轮整轮算到第二天）。
+
+**限额**：
+1. **轮前检查**：当日累计 ≥ 上限时，新消息直接 REJECTED（`daily_budget_exceeded`），**排队中的消息也全部 REJECTED**（决策 D15）。
+2. **SDK 硬限制**：创建 query 时设 `maxBudgetUsd = 当日剩余额度`。超出时本轮以 `error_max_budget_usd` 结束。
+   - 这个限额按 query 累计（是否包含 resume 前的部分**待确认**，V6），所以采用保守算法：传入值 = 当日剩余 + 该 query 的初始 `lastQueryTotalUsd`，如果不包含就会更严格。
+   - 跨天时，如果会话处于 IDLE，就关闭并重建 query，刷新这个限额。
+3. **临时提高上限**：`budget_override` 需要二次确认，只对当天有效。
+4. "当日"按 **Mac 的时区**计算，以 Agent 时钟为准。
+
+**假 SDK 必须模拟"累计"语义**，否则 CO 系列测试测的是错误的行为。
+
+## 第五部分：协议 v2
+
+### 5.1 外层消息（relay 可见）
+
+| type | 方向 | 内容 |
+|---|---|---|
+| `auth` / `auth_ok` / `auth_fail` | 双向 ↔ relay | 不变 |
+| `device_status` | relay → 端 | 不变；**只作为提示**，不作为安全判断依据 |
+| `pair_request` / `pair_result` | App ↔ Mac | 见 3.3 |
+| `hello` / `hello_ack` / `hello_fin` / `hello_reject` | App ↔ Mac | 见 3.4 |
+| `encrypted` | 双向 | `{payload}`，见 3.5 |
+| `key_init` / `key_response` | v1 App ↔ Mac | 只用于给旧 App 回升级提示（见 3.7） |
+
+### 5.2 内层信封（加密）
+
+```json
+{ "v": 2, "type": "assistant_delta", "seq": 1042, "ts": 1765400000123, "sid": "uuid 或 null", "...": "..." }
+```
+
+- **Agent → App**：
+  - 每条事件带 `seq`（全局单调递增，跨会话）和 `ts`（Agent 时钟，毫秒）。
+  - 涉及时限的事件额外带剩余秒数（如 `expiresInSec`），App 不用自己的时钟计算。
+- **App → Agent**：每条消息带 `cid`（UUID，用于去重）。`ack`、`resume`、`ping`、`pong` 不需要 cid，同一连接内的重放已由传输层的计数器防住。
+- **`sid`**：所属会话；连接级消息为 `null`。
+
+### 5.3 可靠送达
+
+**原则**：
+- **同一时间只有一个活跃对端**（决策 D16）。新设备握手成功后，Agent 给旧连接发 `peer_replaced` 再断开。所有 seq、outbox、ack 都针对当前这一个对端。
+- **agentEpoch**：Agent 数据库首次创建时生成的 128 位随机数。数据库重置或换了一台 Mac，epoch 就会变，seq 从 1 重新开始。
+
+**Agent → App**：
+1. **持久事件**（除 `assistant_delta`、`pong`、`status` 以外的所有事件）：带 `seq`，以明文存进 SQLite 的 outbox，发送时才用当前密钥加密。
+2. **临时事件**（`assistant_delta`）：也带 `seq`，但只放在内存环形缓冲区里（最多 2,000 条）。`status` 只发最新状态，不重放。
+3. App 处理完后累积发送 `ack {upTo}`（每 500ms 或每 50 条一次）。Agent 收到后删除 `seq ≤ upTo` 的持久事件。
+4. **重连**：握手完成后，App 发 `resume {lastSeq, epoch}`。
+   - 如果 epoch 和 Agent 的不一致，Agent 回 `resume_done {headSeq, epoch, reset: true}`。App 把 lastSeq 清零，清空 `answered_requests`，然后对所有会话调用 `session_open` 重新加载。
+   - 如果一致，Agent 重放所有 `seq > lastSeq` 的持久事件，以及环形缓冲区里还在的增量；
+   - 对于还没写完的文本块，先发一条 `assistant_block` 快照（这个块到目前为止的全部文本）；
+   - 最后发 `resume_done {headSeq, epoch, reset: false}`。
+   - **重放完成之前，暂缓发送新产生的实时事件**，等 `resume_done` 之后再按顺序发出。
+5. App 按 `seq` 去重。`assistant_block` 按 `(turnId, blockNo)` 整块替换，重复收到没有副作用。
+6. **outbox 上限**：10,000 条或 7 天。超出时丢弃最旧的事件，并发一条 `gap {fromSeq, toSeq, sids: [受影响的会话]}`。App 对这些会话调用 `session_open` 补齐。
+
+**块编号**：SDK 的 `event.index` 只在单次 API 消息内有效，工具调用之后会从 0 重新开始。所以 Agent 自己维护一个**整轮内递增**的 `blockNo`：每遇到一次 `content_block_start`（文本块）就加 1。
+
+**App 端持久化**：把"应用事件到 Room"和"更新 lastSeq"放在**同一个数据库事务**里完成。
+
+**App → Agent**：
+- 消息先进 App 的发件箱，在 CONNECTED 状态下发送。
+- Agent 用 `cid` 去重（最近 1,000 个，持久化保存），回复 `received {cid}`。
+- 消息同时把 `cid` 写入 `SDKUserMessage.uuid`，再用结果中的 `user_message_uuids` 关联到对应的轮次。
+
+### 5.4 消息类型（内层）
+
+**App → Agent**
+
+| type | 字段 | 版本 | 说明 |
+|---|---|---|---|
+| `resume` | `lastSeq, epoch` | 2.0 | 握手后第一条消息 |
+| `ack` | `upTo` | 2.0 | |
+| `ping` | `t` | 2.0 | 心跳 |
+| `user_message` | `cid, sid, text, attachments[]` | 2.0 | 附件：`{kind:'image', mime, data}` 或 `{kind:'file', fileId}`（2.1） |
+| `cancel_message` | `cid, sid, targetCid` | 2.0 | 撤回排队中的消息 |
+| `interrupt` | `cid, sid, clearQueue: bool` | 2.0 | `clearQueue=true` 时同时撤回所有排队消息 |
+| `permission_response` | `cid, reqId, inputHash, decision: allow\|allow_always\|deny, suggestionIndex?, message?` | 2.0 | |
+| `question_response` | `cid, reqId, answers{}, response?` | 2.0 | |
+| `set_mode` | `cid, sid, mode, approvePending?` | 2.0 | `approvePending` 只在切到 bypass 时有效 |
+| `set_model` | `cid, sid, model` | 2.0 | |
+| `model_list` | `cid` | 2.0 | |
+| `session_list` | `cid` | 2.0 | v2.0 只返回默认会话 |
+| `session_create` | `cid, cwd, model, mode, sandbox, title?` | 2.0 | v2.0 只用于创建默认会话 |
+| `session_open` | `cid, sid, before?: msgUuid, limit: 50` | 2.0 | 从新到旧分页 |
+| `session_rename` | `cid, sid, title` | 2.1 | |
+| `session_delete` | `cid, sid` | 2.1 | |
+| `dir_list` | `cid, path` | 2.0 | |
+| `settings_decision` | `cid, reviewId, decisions: [{path, sha256, accept}]` | 2.0 | 见 3.10 |
+| `settings_info` | `cid` | 2.0 | 查询生效的规则、当日费用和上限 |
+| `budget_override` | `cid, newLimitUsd` | 2.0 | |
+| `unpair` | `cid` | 2.0 | |
+| `file_offer` | `cid, fileId, sid, name, size, mime, sha256` | 2.1 | 上传 |
+| `file_request` | `cid, fileId, sid, path` | 2.1 | 下载（App 生成 fileId） |
+| `file_chunk` | `fileId, index, data` | 2.1 | |
+| `file_ack` | `fileId, received` | 2.1 | |
+| `file_complete` | `fileId, ok, reason?` | 2.1 | 接收方发出 |
+| `file_cancel` | `fileId, reason` | 2.1 | 双向 |
+
+**Agent → App**
+
+| type | 字段 | 版本 | 说明 |
+|---|---|---|---|
+| `resume_done` | `headSeq, epoch, reset` | 2.0 | |
+| `pong` | `t` | 2.0 | |
+| `received` | `cid` | 2.0 | |
+| `peer_replaced` | — | 2.0 | 随后断开连接 |
+| `turn_start` | `sid, turnId, cids[]` | 2.0 | |
+| `assistant_delta` | `sid, turnId, blockNo, text` | 2.0 | 临时事件 |
+| `assistant_block` | `sid, turnId, blockNo, text, final` | 2.0 | |
+| `tool_start` | `sid, turnId, toolUseId, name, input` | 2.0 | input 截断到 8 KB（仅用于显示卡片，审批显示完整内容） |
+| `tool_result` | `sid, toolUseId, isError, summary, diff?` | 2.0 | summary 截断到 4 KB |
+| `permission_request` | `reqId, sid, toolName, input, inputHash, suggestions[], expiresInSec` | 2.0 | |
+| `question_request` | `reqId, sid, questions[], expiresInSec` | 2.0 | |
+| `request_cancelled` | `reqId, reason` | 2.0 | `timeout \| interrupted \| already_resolved \| agent_restarted \| session_closed` |
+| `turn_complete` | `sid, turnId, cids[], outcome, costUsd, dayCostUsd` | 2.0 | `outcome` 见下 |
+| `status` | `sid, state, mode, model, busy, queued, pendingApprovals` | 2.0 | `state` 为会话状态（11.4） |
+| `model_list_result` | `cid, models[], default` | 2.0 | |
+| `session_list_result` | `cid, sessions[]` | 2.0 | |
+| `session_created` | `cid, sid` | 2.0 | |
+| `session_history` | `cid, sid, messages[], hasMore` | 2.0 | 图片只返回缩略图引用 |
+| `session_renamed` / `session_deleted` | `cid, sid` | 2.1 | |
+| `dir_list_result` | `cid, path, entries: [{name, isDir}]` | 2.0 | 拒绝列表中的条目不返回 |
+| `settings_review` | `reviewId, sid, files: [{path, sha256, source, allow[], ask[], deny[], hooks[], mcpServers[], plugins[], hasClaudeMd}]` | 2.0 | |
+| `settings_info_result` | `cid, effectiveAllow[], denyList[], dayCostUsd, dayLimitUsd` | 2.0 | |
+| `budget_updated` | `cid, dayLimitUsd` | 2.0 | |
+| `gap` | `fromSeq, toSeq, sids[]` | 2.0 | |
+| `file_offer` | `fileId, sid, name, size, mime, sha256` | 2.1 | 响应 `file_request` |
+| `file_chunk` / `file_ack` / `file_complete` / `file_cancel` | 同上 | 2.1 | |
+| `error` | `code, message, sid?, cid?` | 2.0 | `code` 见下 |
+
+**`turn_complete.outcome` 取值**：`completed`、`interrupted`、`errored`、`budget_exceeded`（SDK 的 `error_max_budget_usd`）、`session_crashed`、`agent_restarted`、`rejected`、`cancelled`。其中 `rejected` 和 `cancelled` 的费用为 0，并且没有对应的 `turn_start`。
+
+**`error.code` 取值**：`daily_budget_exceeded`、`too_many_active`、`path_denied`、`path_not_found`、`file_too_large`、`invalid_name`、`session_not_found`、`session_failed`、`settings_pending`、`invalid_request`、`internal`。
+
+### 5.5 版本不一致
+
+- **旧 App 连新 Agent**：见 3.7。
+- **v2 App 连 v3 Agent**：握手的 `versions` 没有交集，Agent 回签名的 `hello_reject {version}`，App 提示升级。
+
+## 第六部分：图片、文件、语音
+
+### 6.1 图片（v2.0）
+
+- 相册多选（每条消息最多 5 张）或拍照。长边压缩到 1568px，JPEG 质量 80，单张不超过 1.5 MB。
+- 支持 JPEG、PNG、WebP。HEIC 用 `ImageDecoder`（API 28+）解码后转成 JPEG；解码失败（机型不支持）就提示改用其他格式。
+- **内联发送**：放在 `user_message.attachments` 中，Agent 组装成 SDK 的 `image` 内容块。
+- Agent 同时把原图保存到 `~/.mychat-files/images/<sid>/<msgUuid>-<n>.jpg`，并生成 256px 缩略图。
+- **加载历史**：`getSessionMessages` 返回的是原始 base64 图片块。Agent 把它们**替换成缩略图引用**（按消息 uuid 和顺序对应到保存的文件）后再发给 App。查看原图需要文件下载功能，所以放在 v2.1。
+
+### 6.2 文件（v2.1，双向）
+
+- **分块协议**：
+  1. 发送方发 `file_offer`；
+  2. 接收方回 `file_ack {received: 已有的块数}`；
+  3. 发送方发 `file_chunk`（每块 256 KiB）；
+  4. 接收方每收到 8 块回一次 ack；
+  5. 收齐后接收方校验 sha256，回 `file_complete {ok}`。
+- **断点续传**：重连后发送方用同一个 fileId 重新发 `file_offer`，接收方回复已有的块数，从那里继续。
+  - 如果接收方已经完成（DONE），直接回 `file_complete {ok: true}`。
+  - 未完成的传输保留 24 小时。
+- **上传**：保存到 `~/.mychat-files/uploads/<sid>/<清洗后的文件名>`。创建文件时用 `O_CREAT | O_EXCL | O_NOFOLLOW`；重名时自动加序号，然后重试 `O_EXCL`。用户消息里附上文件路径。单文件上限 50 MB。
+- **下载**：App 发 `file_request {path}`，Agent 用 PathGuard 校验（见 3.8）后发起 `file_offer`。单文件上限 50 MB。下载后用系统应用打开；HTML 文件用 App 内的 WebView 打开，**禁用 JavaScript，也禁止访问文件和 content**。
+- **文件名清洗**（清洗后照常保存，不拒绝）：
+  - 先做 NFC 规范化；
+  - 去掉路径分隔符、控制字符、双向控制字符、零宽字符和开头的点；
+  - 长度截断到 200 字节；
+  - 清洗后为空时，用 `file-<fileId 前 8 位>` 代替。
+
+### 6.3 语音输入（v2.2）
+
+- 按住麦克风说话，使用 `SpeechRecognizer`（zh-CN），识别中的部分结果实时显示在输入框里。松开后**不自动发送**，上滑取消。单次最长 60 秒；松开后 3 秒内没有最终结果就按出错处理，保留已识别的文字。
+- **manifest 必须声明**（targetSdk ≥ 30 的要求，否则 `isRecognitionAvailable()` 总是返回 false）：
+  ```xml
+  <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
+  ```
+- **国内手机风险**：可能没有识别服务。不可用时隐藏麦克风按钮，提示使用输入法的语音输入。v2.2 开发前先在你的手机上验证（V3）。
+- **朗读回复（可选，默认关闭）**：用 `TextToSpeech`，跳过代码块和工具卡片。
+
+## 第七部分：App 端改动
+
+### 7.1 数据库（Room v1 → v2）
+
+- **新增表**：
+  - `sessions`
+  - `sync_state`：lastSeq、epoch
+  - `outbox`：待发送的消息
+  - `answered_requests`：reqId、inputHash、答案
+  - `pairing`：Mac 公钥、指纹
+- **`messages` 表新增字段**：`sessionId`、`turnId`、`cid`、`sendState`、`blocksJson`。
+- **迁移旧数据**：v1 的消息归入一个名为"v1 历史"的只读会话。
+
+### 7.2 安全相关
+
+- `allowBackup=false`，并配置 `dataExtractionRules`。
+- relay 密码用 Keystore 生成的 AES 密钥加密保存。
+- 身份密钥：Keystore P-256，用途为签名，不可导出。
+- 首次启动进入扫码配对页，配对完成前不能进入聊天。
+- **设置页**：Mac 指纹、解除配对、生效的规则、拒绝列表（只读）、当日费用和上限。
+
+### 7.3 界面
+
+| 页面/组件 | 版本 | 内容 |
+|---|---|---|
+| 配对页 | 2.0 | 扫码；显示 App 指纹，供你在 Mac 终端上核对 |
+| 目录选择 | 2.0 | 用 `dir_list` 实现的简单列表，选择 `~/` 时二次确认 |
+| 聊天页 | 2.0 | 逐字输出；状态（排队中/思考中/执行工具/等待你确认/已停止/出错）；当前模式和模型（可切换）；当日费用；消息气泡显示发送状态 |
+| 审批弹窗 | 2.0 | 完整 input，不可见字符高亮，Claude 的说明标注"未验证"；按钮：允许 / 总是允许 / 拒绝（可附说明） |
+| 提问卡片 | 2.0 | 单选或多选 +"其他"自由输入 |
+| 设置确认页 | 2.0 | 展示 `settings_review`，逐个文件确认或拒绝；hooks 命令完整显示 |
+| 切换"全部放行"确认框 | 2.0 | 列出将被自动批准的挂起操作，需要解锁 |
+| 通知 | 2.0 | 审批和提问可以在通知栏直接操作（见 3.11） |
+| 会话列表 | 2.1 | 标题、目录、最后活跃时间、费用；新建会话 |
+| 工具卡片、diff、代码高亮 | 2.2 | |
+| 语音、TTS | 2.2 | |
+
+## 第八部分：分批计划
+
+### v2.0 — 地基 + 安全
+
+**范围**：
+- **安全**：配对、SIGMA-I 握手、传输计数器、PathGuard、SettingsTrust、API key 保护、本地数据权限、解除配对和控制套接字
+- **relay**：转发白名单
+- **Agent**：迁移到 SDK；会话核心（单会话 + 目录选择 + 崩溃恢复 + 持久化队列）；协议 v2（seq/ack/resume/epoch、发件箱）
+- **交互**：逐字输出、审批、提问、中断、撤回、模式和模型切换（含自动批准挂起审批）、内联图片
+- **其他**：CostGuard、Room v2 迁移、给 v1 App 回升级提示
+
+**验收**：9.3 和 11.11 中所有标记为 2.0 的用例通过。
+
+### v2.1 — 多会话、文件
+
+**范围**：会话列表、重命名和删除、并发和空闲回收、文件双向分块传输与断点续传、查看图片原图。
+
+**验收**：所有标记为 2.1 的用例通过。
+
+### v2.2 — 体验
+
+**范围**：工具卡片、diff、代码高亮、语音输入、可选 TTS、在 App 内打开生成的文件、可选的 Room 加密、界面打磨。
+
+**验收**：所有标记为 2.2 的用例通过。
+
+## 第九部分：测试
+
+### 9.1 测试原则：零费用
+
+- **假 SDK**（`agent/test/fake-sdk.js`）：实现与 0.3.331 相同的接口，包括 `query()`、`interrupt`、`setPermissionMode`、`setModel`、`supportedModels`、`initializationResult`、`accountInfo`、`close`、`listSessions`、`getSessionMessages`、`renameSession`。剧本必须如实模拟以下真实语义：
+  - `total_cost_usd` 是**累计值**；resume 后的第一条结果包含以前的花费；
+  - `system/init` 只在每轮开始时发出；
+  - `event.index` 在每次 API 消息内从 0 开始；
+  - interrupt 之后以 `error_during_execution` 结束；
+  - 超出预算时以 `error_max_budget_usd` 结束；
+  - `canUseTool` 的 `signal` 在中断时触发；
+  - `accountInfo().apiKeySource` 的值可以配置；
+  - 可以注入崩溃、进程退出、全 0 结果等错误。
+- **假 SDK 运行模式**：设置 `MYCHAT_FAKE_SDK=1` 后，**App ↔ SIT relay（9091）↔ Agent 的整条链路都可以在真机上联调，不调用真实 API**。剧本通过发送 `/script <名称>` 选择。
+- **防护**：
+  - 假 SDK 模式下，Agent 拒绝从钥匙串读取 API key；
+  - 测试脚本如果检测到设置了 `ANTHROPIC_API_KEY`，直接报错退出；
+  - 假 SDK 模块被加载时，如果发现真实的 SDK 也被加载了，直接抛出异常。
+- **测试计划里不包含任何真实的 API 调用。**
+
+### 9.2 测试分层
+
+| 层 | 工具 | 覆盖 |
+|---|---|---|
+| Agent 单元 / 集成 | node 脚本 + 断言计数 + 假 SDK + 假时钟 | 全部 Agent 逻辑 |
+| 密码学 | 测试向量文件 `test/vectors/handshake-v2.json`（**Node 和 Kotlin 共用**） | 配对、握手、密钥派生、帧加解密 |
+| Relay | 现有 `relay/test/*` + 新增白名单测试 | |
+| 端到端（自动） | `relay/test/test-e2e-v2.js`：本地 relay + Agent（假 SDK）+ 模拟手机客户端 + 可以篡改帧的中间人 relay | |
+| App 单元 | JUnit：ViewModel、协议、seq 去重、块合并、状态机、密码学 | |
+| App 数据库 | Room 迁移测试 | |
+| 真机联调 | SIT 环境 + 假 SDK 模式 | 界面、通知、语音、权限、Keystore |
+
+### 9.3 详细测试用例
+
+"自动"表示自动化测试，"真机"表示手动联调（假 SDK，零费用）。
+
+#### 配对（PR）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| PR-01 | 正常配对，在 Mac 终端输入 y | 两端显示配对成功，paired.json 新增记录且签名有效 | 自动 + 真机 |
+| PR-02 | MAC 错误（格式合法） | 配对失败，失败计数 +1 | 自动 |
+| PR-03 | 配对码过期（假时钟 5 分钟） | 失败，提示过期 | 自动 |
+| PR-04 | 同一配对码使用两次 | 第二次失败 | 自动 |
+| PR-05 | 格式非法的请求（缺字段、长度不对） | 丢弃，**不计入**失败次数 | 自动 |
+| PR-06 | 中间人替换 appPub 并重新计算 MAC（不知道 K） | MAC 校验失败 | 自动 |
+| PR-07 | 知道 K，但没有对应私钥（签名伪造） | 签名校验失败 | 自动 |
+| PR-08 | 在 Mac 终端输入 n | 配对失败，不写入记录 | 自动 |
+| PR-09 | pair_result 被篡改（macPub 不匹配二维码中的指纹） | App 拒绝，不保存 | 自动 |
+| PR-10 | 配对时 relay 不在线 | App 提示连接失败，二维码在有效期内仍可重试 | 真机 |
+| PR-11 | paired.json 被修改（签名不匹配） | Agent 拒绝所有连接并写日志 | 自动 |
+| PR-12 | 解除配对（Mac 端，通过控制套接字） | 当前连接立即断开，挂起审批取消，outbox 清空；下次连接被拒绝 | 自动 + 真机 |
+| PR-13 | 解除配对（App 端） | Agent 删除记录；App 清空 Keystore 密钥、数据库和密码 | 自动 + 真机 |
+| PR-14 | rotate-identity | 所有设备下次握手失败，提示重新配对 | 自动 |
+
+#### 握手与传输（HS）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| HS-01 | 正常三步握手 | 两端得到相同的传输密钥（用测试向量核对） | 自动 |
+| HS-02 | 中间人替换 hello 中的 eA | Mac 对 TH2 的签名在 App 端验不过，握手失败并进入退避 | 自动 |
+| HS-03 | 中间人替换 hello_ack 中的 eM | App 验签失败 | 自动 |
+| HS-04 | hello_fin 签名错误 | Agent 拒绝，**现有会话不受影响** | 自动 |
+| HS-05 | 重放旧的 hello | 握手无法完成，现有会话不受影响 | 自动 |
+| HS-06 | 篡改 versions 列表（降级） | 签名校验失败 | 自动 |
+| HS-07 | 未配对设备 | Agent 回签名的 `hello_reject {unpaired}`；App 提示重新配对 | 自动 |
+| HS-08 | relay 伪造未签名的 hello_reject | App 只计数并进入退避，不进入终止状态 | 自动 |
+| HS-09 | 无效曲线点（不在曲线上的 eA） | 拒绝 | 自动 |
+| HS-10 | Node 和 Kotlin 两端跑同一组测试向量 | 输出完全一致 | 自动 |
+| HS-11 | 帧计数器跳号（丢 1 帧） | 接收方断开 | 自动 |
+| HS-12 | 帧计数器重复（同一连接内重放） | 接收方断开 | 自动 |
+| HS-13 | 把一个连接的帧放到另一个连接里（connId 不同） | 解密失败 | 自动 |
+| HS-14 | 把 A2M 方向的帧反射回发送方 | 方向标记不匹配，解密失败 | 自动 |
+| HS-15 | 第二台已配对手机握手 | 旧手机收到 `peer_replaced` 后被断开 | 自动 |
+| HS-16 | 心跳 60 秒超时 | 两端都断开 | 自动 |
+| HS-17 | relay 白名单 | 6 个新类型能被转发，未知类型被丢弃 | 自动 |
+
+#### 可靠送达（RL）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| RL-01 | 剧本输出 500 个增量 | 按顺序显示，最终文本完全一致 | 自动 |
+| RL-02 | 第 200 个增量时断开，10 秒后重连 | 补齐，文本完整、不重复 | 自动 |
+| RL-03 | 断开期间产生 3,000 个增量（超出环形缓冲区） | 收到 `assistant_block` 快照，文本完整 | 自动 |
+| RL-04 | `turn_complete` 刚发出就断开 | 不重复显示 | 自动 |
+| RL-05 | 同一个 seq 收到两次 | 只处理一次 | 自动（App 单元） |
+| RL-06 | 换密钥后重放 | 重放的事件用新密钥加密，正常解密 | 自动 |
+| RL-07 | 有未确认事件时重启 Agent | 持久事件从 SQLite 恢复并重放 | 自动 |
+| RL-08 | 发 100 个持久事件，App ack 到 60 | outbox 只剩 61–100 | 自动 |
+| RL-09 | 写入 10,001 条未确认事件 | 收到 `gap`（带 sids），App 对相关会话调用 `session_open` 补齐 | 自动 |
+| RL-10 | App 应用事件后、提交事务前被杀 | 重启后 lastSeq 没有前进，事件重放一次，界面不重复 | 自动（App 单元） |
+| RL-11 | 离线时发送 3 条消息，然后联网 | 按顺序送达，"待发送"→"已送达" | 自动 + 真机 |
+| RL-12 | 消息发出后没收到 received 就断线，重连后重发 | Agent 按 cid 去重 | 自动 |
+| RL-13 | 断开 8 天（假时钟）后重连 | 超过 7 天的事件以 `gap` 告知，其余正常重放 | 自动 |
+| RL-14 | 每 2 秒断开一次，持续 1 分钟 | 最终文本完整，不卡死 | 自动 |
+| RL-15 | 一轮包含 3 次工具调用，每次之后都有文字 | `blockNo` 在整轮内递增，不冲突 | 自动 |
+| RL-16 | 重放期间又产生新事件 | 新事件在 `resume_done` 之后才发出，顺序正确 | 自动 |
+| RL-17 | Agent 数据库重置（epoch 变化） | `resume_done.reset=true`，App 清零 lastSeq 并重新加载 | 自动 |
+| RL-18 | 重放 10,000 条事件时网络很慢 | RESUMING 计时器随进展重置，不会陷入超时循环 | 自动 |
+
+#### 权限审批（PM）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| PM-01 | App 点"允许" | 假 SDK 收到 allow，`updatedInput` 是 Agent 保存的原始 input | 自动 + 真机 |
+| PM-02 | App 点"拒绝" | 收到 deny | 自动 + 真机 |
+| PM-03 | 拒绝并附说明 | `deny.message` 包含说明 | 自动 |
+| PM-04 | 总是允许 | 返回值中 suggestion 的 destination 被改写为 `session`；规则存入 SQLite；新会话的 `allowedTools` 中包含该规则 | 自动 |
+| PM-05 | 手机离线时有请求，5 分钟后重连 | 重连后弹出，作答后剧本继续 | 自动 + 真机 |
+| PM-06 | 30 分钟不响应 | deny，`request_cancelled {timeout}`，弹窗关闭 | 自动 |
+| PM-07 | 同一 reqId 响应两次 | 第二次收到 `already_resolved` | 自动 |
+| PM-08 | 超时后才响应 | `already_resolved` | 自动 |
+| PM-09 | 作答后、Agent 收到之前断线 | App 自动重发答案，不重复弹窗 | 自动 |
+| PM-10 | 有挂起审批时中断 | 审批取消，弹窗关闭 | 自动 |
+| PM-11 | 有挂起审批时重启 Agent | `request_cancelled {agent_restarted}` | 自动 |
+| PM-12 | 同时 2 个审批 | 依次显示，分别作答，结果对应正确 | 自动 |
+| PM-13 | 锁屏时在通知栏点"拒绝" | 不需要解锁，拒绝生效 | 真机 |
+| PM-14 | 锁屏时在通知栏点"允许"（API 31+） | 需要先解锁 | 真机 |
+| PM-15 | 锁屏时在通知栏点"允许"（API 28–30） | 打开 Activity 并请求解锁，解锁成功后才提交 | 真机 |
+| PM-16 | 审批显示（Bash / 长 Write / Edit） | 完整显示，可滚动 | 真机 |
+| PM-17 | 响应中的 inputHash 不匹配 | Agent 拒绝该响应，请求保持挂起 | 自动 |
+| PM-18 | App 传回被修改过的 input | Agent 忽略，仍然使用自己保存的原始 input | 自动 |
+| PM-19 | 命令中包含 `\r`、ANSI 转义、零宽字符 | 高亮显示并出现警告 | 自动（App 单元）+ 真机 |
+| PM-20 | input 超过 64 KB | 只显示"拒绝"按钮 | 自动 |
+| PM-21 | 总是允许的 suggestion 是只写工具名的条目（如 `Bash`） | App 要求二次确认 | 真机 |
+
+#### Claude 提问（QA）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| QA-01 | 单选 | `updatedInput` 包含原样的 questions，以及 answers{题目: label} | 自动 + 真机 |
+| QA-02 | 多选 | answers 值为 label 数组 | 自动 |
+| QA-03 | 选"其他"并输入文字 | answers 值为输入的文字 | 自动 |
+| QA-04 | 一次 3 个问题 | 都回答后才能提交 | 自动 + 真机 |
+| QA-05 | 关闭卡片，直接输入一句话 | 使用 `response` 字段返回 | 自动 |
+| QA-06 | 离线和超时 | 与 PM-05、PM-06 的行为一致 | 自动 |
+| QA-07 | 切到"全部放行"时有挂起的提问 | 提问**不会**被自动批准，仍然挂起 | 自动 |
+
+#### 中断、排队与撤回（IN）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| IN-01 | 回复中点"停止" | `interrupt()`；`outcome = interrupted` | 自动 + 真机 |
+| IN-02 | 中断后马上发新消息 | 在同一会话中继续 | 自动 |
+| IN-03 | 空闲时中断 | 无副作用 | 自动 |
+| IN-04 | 回复中再发一条消息 | "排队中"，本轮结束后才送入 SDK | 自动 + 真机 |
+| IN-05 | "中断并发送" | 先中断，再发送 | 自动 |
+| IN-06 | 工具执行中中断 | 卡片显示"已中断" | 自动 |
+| IN-07 | 撤回排队中的消息 | 收到 `turn_complete {cancelled}`，不送入 SDK，气泡进入终态 | 自动 |
+| IN-08 | `interrupt {clearQueue: true}` | 本轮中断，所有排队消息都 cancelled | 自动 |
+| IN-09 | 刚送入 SDK、还没有任何输出就中断 | `outcome = interrupted` | 自动 |
+
+#### 模式与模型（MD）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| MD-01 | 依次切换四种模式 | `setPermissionMode` 调用和参数都正确 | 自动 |
+| MD-02 | 切到"全部放行"（没有挂起审批） | 二次确认 + 解锁；顶部出现红色提示 | 真机 |
+| MD-03 | 执行中切换模式 | 立即生效，当前回复不中断 | 自动 |
+| MD-04 | 切换模型 | `setModel`；状态栏更新 | 自动 + 真机 |
+| MD-05 | 模型列表 | `model_list_result` 来自 `supportedModels()`，默认是 `claude-opus-5-5` | 自动 |
+| MD-06 | 假 SDK 推送 status 消息，模式变为 default | App 同步显示 | 自动 |
+| MD-07 | 有 2 个挂起审批时切到"全部放行" | 确认框列出 2 个操作；确认后两个都被批准（使用原始 input），然后切换模式 | 自动 + 真机 |
+| MD-08 | 新建会话时没有指定模式 | 传给假 SDK 的 `permissionMode` 是显式的 `'default'` | 自动 |
+| MD-09 | plan 模式 | 传给假 SDK 的 `settings.useAutoModeDuringPlan` 是 false | 自动 |
+| MD-10 | 会话处于 CLOSED 时切换模式或模型 | 写入索引，下次启动时生效 | 自动 |
+
+#### 图片（IM）
+
+| 编号 | 场景 | 预期 | 版本 | 方式 |
+|---|---|---|---|---|
+| IM-01 | 一张图 + 文字 | 用户消息包含 text 块和 image 块，media_type 正确 | 2.0 | 自动 |
+| IM-02 | 5 张图 | 5 个 image 块，顺序正确 | 2.0 | 自动 |
+| IM-03 | 选第 6 张 | 不允许，并提示 | 2.0 | 真机 |
+| IM-04 | 4000×3000、8 MB 的图 | 长边 1568px，大小不超过 1.5 MB | 2.0 | 自动（App 单元） |
+| IM-05 | HEIC | 转成 JPEG；解码失败时提示 | 2.0 | 真机 |
+| IM-06 | 拍照 | 与 IM-01 一致 | 2.0 | 真机 |
+| IM-07 | 历史消息中的图片 | 显示缩略图（base64 已被替换为引用） | 2.0 | 自动 + 真机 |
+| IM-08 | 离线时发图 | 进入发件箱，联网后送达 | 2.0 | 自动 |
+| IM-09 | 点击缩略图查看原图 | 下载原图并显示 | 2.1 | 真机 |
+
+#### 路径保护（SEC）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| SEC-01 | `dir_list ~/.ssh` | `path_denied` | 自动 |
+| SEC-02 | `~/Projects/../.ssh` | 规范化后被拒绝 | 自动 |
+| SEC-03 | 指向 `~/.ssh` 的软链接 | 被拒绝 | 自动 |
+| SEC-04 | `/etc` | 被拒绝 | 自动 |
+| SEC-05 | `~/.SSH`（大小写不同） | inode 比较后被拒绝 | 自动 |
+| SEC-06 | NFD 形式的路径 | 被拒绝 | 自动 |
+| SEC-07 | `/Users/alex2/...`（前缀相似） | 带分隔符的前缀判断后被拒绝 | 自动 |
+| SEC-08 | 检查后、打开前把文件替换成软链接 | `O_NOFOLLOW` 或 inode 比对后被拒绝 | 自动 |
+| SEC-09 | 指向敏感文件的硬链接 | `nlink > 1`，被拒绝 | 自动 |
+| SEC-10 | 传给假 SDK 的 `disallowedTools` | 每个拒绝路径都有 Read 和 Edit 两条规则 | 自动 |
+| SEC-11 | 新建会话时选择 `~/` 作为 cwd | 二次确认，顶部常驻提示 | 真机 |
+| SEC-12 | 用假 key 启动后检查日志 | 只出现末 4 位 | 自动 |
+| SEC-13 | 同时设置了 `MYCHAT_FAKE_SDK=1` 和 `ANTHROPIC_API_KEY` | 测试报错退出 | 自动 |
+| SEC-14 | 自定义拒绝列表 | `dir_list` 和 `disallowedTools` 都生效 | 自动 |
+| SEC-15 | 传给假 SDK 的 `env` | 包含 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`、`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`，并保留其余环境变量 | 自动 |
+| SEC-16 | 假 SDK 的 `accountInfo().apiKeySource` 不是 API key | 拒绝启动会话，并写日志 | 自动 |
+| SEC-17 | Agent 启动后检查权限 | `~/.mychat*` 目录 0700、文件 0600 | 自动 |
+| SEC-18 | 用包含 `../` 的 sid 或 fileId 请求 | `invalid_request` | 自动 |
+| SEC-19 | 会话开启沙盒 | 传给假 SDK 的 `sandbox` 选项已设置 | 自动 |
+| SEC-20 | App 备份 | `adb backup` 和云备份都不包含数据库 | 真机 |
+| SEC-21 | v1 握手路径 | 只回复升级提示，发送 v1 `chat_message` 不会触发任何 SDK 调用 | 自动 |
+
+#### 设置文件确认（ST）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| ST-01 | 项目首次带有 `.claude/settings.json` | 推送 `settings_review`；会话停在等待确认设置，不启动 | 自动 |
+| ST-02 | 确认 | `settingSources` 中包含该来源；哈希存入 SQLite | 自动 |
+| ST-03 | 拒绝 | `settingSources` 中不包含该来源 | 自动 |
+| ST-04 | 已确认、内容没变 | 不再询问 | 自动 |
+| ST-05 | 会话空闲时修改文件 | 下一轮开始前检测到变化，重新确认 | 自动 |
+| ST-06 | 执行中修改文件 | 中断当前一轮，重新确认 | 自动 |
+| ST-07 | cwd 为 `~/` | user 和 project 来源去重，只确认一次 | 自动 |
+| ST-08 | 设置文件中包含 hooks | 确认页完整显示 hook 命令 | 真机 |
+| ST-09 | 没有任何设置文件 | 不询问，直接启动 | 自动 |
+
+#### 费用控制（CO）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| CO-01 | 假 SDK 每轮累计 +$0.40，跑 3 轮（total 依次为 0.40/0.80/1.20） | 每轮记 $0.40，会话合计 $1.20，**不重复计算** | 自动 |
+| CO-02 | resume 后第一条结果包含以前的 $1.20 | 本轮只记新增部分 | 自动 |
+| CO-03 | 当日累计到 $5 后再发消息 | `daily_budget_exceeded`，排队中的消息也被拒绝 | 自动 |
+| CO-04 | 当日 $4.90 时开始一轮，本轮花费 $0.50 | 如果 SDK 提前以 `error_max_budget_usd` 结束，`outcome = budget_exceeded`；无论哪种情况，下一轮都被拒绝 | 自动 |
+| CO-05 | 传给假 SDK 的 `maxBudgetUsd` | 等于"当日剩余 + 初始 lastQueryTotalUsd" | 自动 |
+| CO-06 | 临时提高上限 | 二次确认后，当天可以继续 | 自动 + 真机 |
+| CO-07 | 跨天（假时钟） | 当日累计清零；IDLE 会话的 query 被重建 | 自动 |
+| CO-08 | 跨天执行的一轮 | 整轮费用计入结束时所在的那一天 | 自动 |
+| CO-09 | 崩溃，结果全为 0 | 本轮记 0，写警告日志，下次计算不会出现负数 | 自动 |
+
+#### 会话（SS）
+
+| 编号 | 场景 | 预期 | 版本 | 方式 |
+|---|---|---|---|---|
+| SS-01 | 首次配对后选择目录，创建默认会话 | 假 SDK 收到的 `cwd`、`model`、`permissionMode` 正确 | 2.0 | 自动 + 真机 |
+| SS-02 | 启动 | 等 `initializationResult()` 完成后才进入 IDLE | 2.0 | 自动 |
+| SS-03 | 会话崩溃（RUNNING 时） | `session_crashed`；下次发消息时自动 resume | 2.0 | 自动 |
+| SS-04 | 连续崩溃 3 次 | 进入 FAILED，提示新建会话 | 2.0 | 自动 |
+| SS-05 | 有排队消息时重启 Agent | 消息从 SQLite 恢复，重新送入 | 2.0 | 自动 |
+| SS-06 | 在两个会话之间切换并分别发消息 | 不串话 | 2.1 | 自动 |
+| SS-07 | 3 个会话同时执行 | 事件按 sid 正确分发 | 2.1 | 自动 |
+| SS-08 | 3 个活跃（1 个 IDLE）时打开第 4 个 | IDLE 的那个被关闭 | 2.1 | 自动 |
+| SS-09 | 3 个都在执行时打开第 4 个 | 该消息 rejected，`too_many_active` | 2.1 | 自动 |
+| SS-10 | IDLE 的会话正在传输文件 | 不会被回收，跳过它 | 2.1 | 自动 |
+| SS-11 | 空闲 30 分钟后再发消息 | 用 resume 重新打开，上下文还在 | 2.1 | 自动 |
+| SS-12 | 打开有 500 条消息的会话 | 先加载最近 50 条，向上滚动继续加载 | 2.0 | 自动 + 真机 |
+| SS-13 | 重命名 | `renameSession` 被调用 | 2.1 | 自动 |
+| SS-14 | 删除（各种状态下） | 行为符合 11.4 | 2.1 | 自动 |
+| SS-15 | 目录浏览 | 拒绝列表中的目录不显示 | 2.0 | 自动 + 真机 |
+
+#### 文件传输（FT）— 2.1
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| FT-01 | 上传 100 KB 的 PDF | 存到 `~/.mychat-files/uploads/<sid>/`，sha256 一致，消息附带路径 | 自动 + 真机 |
+| FT-02 | 上传 30 MB 的文件 | 完成，sha256 一致 | 自动 |
+| FT-03 | FT-02 进行到一半时断网再重连 | 续传完成 | 自动 |
+| FT-04 | 在 App 选择 60 MB 的文件 | 发送前就提示超出上限 | 真机 |
+| FT-05 | 绕过 App 发送超出上限的 offer | 接收方拒绝（`file_too_large`） | 自动 |
+| FT-06 | 篡改一个分块 | sha256 不一致，`file_complete {ok:false}`，临时文件被删除 | 自动 |
+| FT-07 | 发送方取消 | 两端都清理临时文件 | 自动 |
+| FT-08 | 接收方取消 | 发送方收到 `file_cancel` 后停止 | 自动 |
+| FT-09 | 同名文件上传两次 | 第二个自动加序号 | 自动 |
+| FT-10 | 文件名为 `../../.zshrc` | 清洗后存在上传目录内 | 自动 |
+| FT-11 | 在上传目录中预先放一个同名软链接 | `O_EXCL` 和 `O_NOFOLLOW` 生效，不会写到软链接指向的位置 | 自动 |
+| FT-12 | 下载一个普通文件 | 完成，sha256 一致，能用系统应用打开 | 自动 + 真机 |
+| FT-13 | 下载 `~/.ssh/id_rsa` | `path_denied` | 自动 |
+| FT-14 | 下载 HTML 文件 | 在 WebView 中打开，JavaScript 被禁用 | 真机 |
+| FT-15 | 放置 24 小时（假时钟） | 临时文件被清理 | 自动 |
+| FT-16 | 同时上传 2 个文件 | 都完成 | 自动 |
+| FT-17 | `file_complete` 发出前断线 | 重连后重新 offer，接收方直接回 `file_complete {ok}` | 自动 |
+| FT-18 | 删除会话时有正在进行的传输 | 传输被取消 | 自动 |
+
+#### 后台与通知（NT）
+
+| 编号 | 场景 | 预期 | 版本 | 方式 |
+|---|---|---|---|---|
+| NT-01 | 后台时回复完成 | 弹出通知，点击进入会话 | 2.0 | 真机 |
+| NT-02 | 后台时收到审批 | 弹出可操作的通知 | 2.0 | 真机 |
+| NT-03 | 后台放 30 分钟 | 连接保持 | 2.0 | 真机 |
+| NT-04 | 两个会话分别完成 | 两条通知，各自进入对应会话 | 2.1 | 真机 |
+
+#### 界面与体验（UI）— 2.2
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| UI-01 | 剧本包含 Read、Bash、Edit、Write | 每个工具一张卡片，默认折叠，可展开 | 真机 |
+| UI-02 | 展开 Edit 卡片 | diff 用颜色区分增删 | 真机 |
+| UI-03 | 回复中有 Kotlin、JS、Python 代码 | 语法高亮正确，复制按钮可用 | 真机 |
+| UI-04 | 30 次工具调用 + 5,000 字回复 | 滚动流畅 | 真机 |
+| UI-05 | 状态依次变化 | 状态文字随之更新 | 真机 |
+| UI-06 | 点击卡片中的文件路径 | 下载后打开 | 真机 |
+| UI-07 | 深色模式 | 配色正确 | 真机 |
+
+#### 语音（VO）— 2.2
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| VO-01 | 在你的手机上调用 `isRecognitionAvailable()`（manifest 已声明 queries） | 记录结果 | 真机 |
+| VO-02 | 按住说话 | 部分结果实时出现，松开后不自动发送 | 真机 |
+| VO-03 | 上滑取消 | 输入框恢复到说话前的内容 | 真机 |
+| VO-04 | 没有识别服务的设备 | 隐藏麦克风，显示输入法语音提示 | 真机 |
+| VO-05 | 第一次使用时拒绝麦克风权限 | 显示说明，可以跳转到系统设置 | 真机 |
+| VO-06 | 打开 TTS 后收到带代码块的回复 | 只朗读文字 | 真机 |
+
+#### 版本兼容（VC）— 2.0
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| VC-01 | 模拟 v1 客户端 | 收到 v1 格式的升级提示，然后断开 | 自动 |
+| VC-02 | Agent 只支持 v3 | 签名的 `hello_reject {version}`，App 提示升级 | 自动 |
+| VC-03 | 用含 v1 数据的数据库升级 Room | v1 消息都在"v1 历史"会话中 | 自动 |
+| VC-04 | 运行现有 `relay/test/*` | 全部通过 | 自动 |
+
+## 第十部分：评审记录
+
+### 10.1 第 2 版自审（已修正）
+
+F1 握手没有身份认证、F2 主目录下的敏感文件暴露、F3 API key 被继承、F4 本机放行规则绕过审批、F5 增量写放大、F6 lastSeq 不在同一事务里、F7 App → Agent 方向不可靠、F8 审批幂等、F9 锁屏审批、F10 会话并发和崩溃、F11 上传污染 git 仓库、F12 旧 App 没有提示、F13 历史图片数据量过大、F14 执行中的一轮超出预算、F15 测试会产生费用。
+
+**其中 F3、F4、F11 的修正方案在第 3 版中被推翻并重做**：F3 改用官方的清洗开关，F4 改为首次确认，F11 改用独立的 `~/.mychat-files`。
+
+### 10.2 第 3 版：三路独立审核（主要发现与处理）
+
+| 来源 | 发现 | 严重程度 | 处理 |
+|---|---|---|---|
+| 安全 | 配对码可以被 relay 离线暴力破解，把攻击者设备配对成手机 | 严重 | 3.3：256 位 K、App 签名、Mac 终端人工确认、只按合法格式计数 |
+| 安全 + 可行性 | 只加载 project 来源：cwd 为 `~/` 时就是用户设置；克隆的仓库可以带 hooks | 严重 | 3.10 首次确认（决策 D12） |
+| 可行性 | `total_cost_usd` 是累计值，按原设计会重复计费 | 严重 | 4.6 按差值计算 + `maxBudgetUsd` |
+| 安全 | 握手规范不完整（签不了对方 nonce、没有密钥确认、重放能挤掉连接） | 高 | 3.4 SIGMA-I 三步握手 |
+| 安全 | 随机 IV、两个方向共用密钥、同一连接内能重放 | 高 | 3.5 方向计数器 nonce + 双向密钥 |
+| 安全 | 旧的"允许"可能套到新命令上；App 可以篡改 input | 高 | 3.11 inputHash、agentEpoch、只用 Agent 保存的 input |
+| 安全 | 审批显示的内容可能和实际执行的不一致 | 高 | 3.11 显示完整内容、高亮不可见字符 |
+| 安全 | PathGuard 可以通过前缀、大小写、TOCTOU、硬链接绕过；Bash 能改写 paired.json | 高 | 3.8 inode 比较、O_NOFOLLOW、nlink；3.3 paired.json 签名 |
+| 可行性 | "总是允许"写入 localSettings 后下次不生效 | 高 | 4.2 改写为 session + Agent 自己保存 |
+| 可行性 | 拒绝规则对 Bash 只是尽力拦截 | 高 | 3.8 写明；沙盒可选（D13）；3.14 残余风险 |
+| 可行性 | 有官方开关可以清洗子进程环境变量 | 高 | 3.9，V1 关闭 |
+| 可行性 | `event.index` 在每次 API 消息内会重置 | 高 | 5.3 改用整轮内递增的 blockNo |
+| 可行性 | Android：需要 queries 声明；setAuthenticationRequired 要 API 31；Ed25519 不可用 | 高 | 6.3、3.11、3.2（D17） |
+| 一致性 | relay 实际只转发 3 种类型，与"relay 不改"矛盾 | 中 | 决策 D11，加白名单 |
+| 一致性 | 约 20 种消息没有定义；status、subtype、error.code 不统一 | 中 | 5.4 全部重写 |
+| 一致性 | v2.0 和 v2.1 划分冲突（会话核心、崩溃、目录选择、sid 来源） | 中 | 4.5、第八部分重新划分 |
+| 一致性 | 两部手机同时连接时 ack 互相干扰；换 Mac 或重置数据库后 seq 回退 | 中 | D16、agentEpoch |
+| 一致性 | 状态机缺少转换、有重复转换、STARTING 的条件永远不会触发 | 中 | 第十一部分重写 |
+| 一致性 | 上传目录的例外规则写不出来；原图被拒绝列表挡住 | 中 | 3.8 目录拆分 |
+| 安全 | 解除配对时守护进程不知道；没有轮换和丢失恢复流程 | 中 | 3.12 控制套接字、rotate-identity |
+| 安全 | 未经认证的错误消息可以让 App 永久停止重连 | 中 | 3.4 / 11.1：只有签名的拒绝才算数 |
+| 安全 | `~/.mychat` 权限 755；App 允许备份；relay 密码明文保存 | 中 | 3.13 |
+| 安全 | sid、fileId 可以注入路径；重名处理存在竞态 | 中 | 3.8、6.2 |
+| 一致性 | RL-13 自相矛盾、SS-06 场景构造不出来、交叉引用错误 | 低 | 已修正 |
+| 安全 | 拒绝列表不全；WebView 应禁用 JavaScript；私钥不能放在命令行参数里 | 低 | 3.8、6.2、3.3 |
+
+### 10.3 待开发时验证的事项
+
+| # | 事项 | 何时验证 |
+|---|---|---|
+| ~~V1~~ | ~~Bash 是否继承 API key~~ | 已关闭：使用官方清洗开关 |
+| ~~V2~~ | ~~费用字段~~ | 已确认：`total_cost_usd` 是累计值，`maxBudgetUsd` 存在 |
+| V3 | 你的手机是否有系统语音识别服务 | v2.2 开发前 |
+| V4 | 3 个活跃会话的峰值内存 | v2.1（32 GB，预计没有问题） |
+| V5 | `disallowedTools` 的路径规则是否区分大小写 | v2.0 初期，用假 SDK 无法验证，需要阅读 Claude Code 文档或源码说明；不调用模型 |
+| V6 | `maxBudgetUsd` 是否包含 resume 前的费用 | v2.0 初期，查阅文档或类型注释；已采用保守算法 |
+
+## 第十一部分：状态机
+
+### 11.0 约定
+
+- 每个状态机只有一个状态字段，通过 `transition(event)` 统一修改。**收到当前状态下未定义的事件时，记录警告并忽略。**
+- 时间相关的转换都使用可注入的时钟。
+- 每条转换都有对应的测试（11.11 加上第九部分）。
+
+### 11.1 App 连接
+
+```mermaid
+stateDiagram-v2
+    [*] --> UNPAIRED: 未配对
+    [*] --> DISCONNECTED: 已配对
+    UNPAIRED --> PAIRING: 扫码
+    PAIRING --> DISCONNECTED: pair_result 校验通过
+    PAIRING --> UNPAIRED: 失败 / 60s 超时
+    DISCONNECTED --> CONNECTING: 自动或手动连接
+    CONNECTING --> AUTHENTICATING: WS 已打开
+    CONNECTING --> BACKOFF: 连接失败
+    AUTHENTICATING --> HANDSHAKING: auth_ok
+    AUTHENTICATING --> AUTH_FAILED: auth_fail
+    AUTHENTICATING --> BACKOFF: 10s 超时 / WS 断开
+    HANDSHAKING --> WAITING_DESKTOP: device_status 显示 Mac 离线
+    WAITING_DESKTOP --> HANDSHAKING: Mac 上线 / 每 30s 主动重试
+    HANDSHAKING --> RESUMING: hello_ack 验签通过并已发出 hello_fin
+    HANDSHAKING --> UNPAIRED: 签名有效的 hello_reject(unpaired)
+    HANDSHAKING --> VERSION_MISMATCH: 签名有效的 hello_reject(version)
+    HANDSHAKING --> BACKOFF: 验签失败 / 未签名的拒绝 / 15s 超时 / WS 断开
+    RESUMING --> CONNECTED: resume_done
+    RESUMING --> BACKOFF: 15s 内没有任何进展 / WS 断开 / 帧错误
+    CONNECTED --> BACKOFF: WS 断开 / 心跳 60s 超时 / 帧错误
+    CONNECTED --> UNPAIRED: 收到 peer_replaced 并且用户选择重新配对
+    CONNECTED --> BACKOFF: 收到 peer_replaced
+    WAITING_DESKTOP --> BACKOFF: WS 断开
+    BACKOFF --> CONNECTING: 退避结束 / 网络恢复
+    AUTH_FAILED --> DISCONNECTED: 用户修改账号密码
+    VERSION_MISMATCH --> [*]: 提示升级，停止自动重连
+    CONNECTED --> DISCONNECTED: 用户退出登录
+    BACKOFF --> DISCONNECTED: 用户退出登录
+    CONNECTED --> UNPAIRED: 用户解除配对
+```
+
+| 状态 | 进入时的动作 | 界面 |
+|---|---|---|
+| UNPAIRED | 准备 Keystore 身份密钥 | 扫码配对页 |
+| PAIRING | 发送 `pair_request`，60s 计时器 | "配对中…" |
+| DISCONNECTED | 停止心跳和前台服务 | "未连接" + 连接按钮 |
+| CONNECTING | 打开 WS | "连接中…" |
+| AUTHENTICATING | 发送 `auth`，10s 计时器 | "连接中…" |
+| HANDSHAKING | 发送 `hello`，15s 计时器 | "建立加密通道…" |
+| WAITING_DESKTOP | 每 30s 重新发送一次 `hello` | "Mac 离线" |
+| RESUMING | 发送 `resume`；15s 计时器，**每收到一个事件就重置** | "同步中…" |
+| CONNECTED | 25s 心跳；清空发件箱 | "已连接" |
+| BACKOFF | 1→2→4→8→16→30 秒（上限 30 秒，±20% 抖动）；**连续 3 次验签失败**时上限提高到 5 分钟，并显示警告"Mac 身份校验多次失败，可能存在中间人攻击" | "重连中" |
+| AUTH_FAILED | 停止自动重连 | 登录页 + 错误 |
+| VERSION_MISMATCH | 停止自动重连 | 提示升级 |
+
+- 只有 CONNECTED 状态下才发送业务消息，其他状态下进入发件箱。
+- **未经认证的错误不会让 App 进入终止状态**（防 DoS，见 3.4）。只有经过签名的 `hello_reject` 才会进入 UNPAIRED 或 VERSION_MISMATCH。
+- 收到 `peer_replaced`（另一台手机连上了）：进入 BACKOFF，并显示"已在另一台设备上连接"。之后的重连会把那台设备踢下线，所以连续收到 3 次 `peer_replaced` 后停止自动重连，转入 DISCONNECTED 并提示。
+
+### 11.2 Agent 对端连接
+
+```mermaid
+stateDiagram-v2
+    [*] --> RELAY_DISCONNECTED
+    RELAY_DISCONNECTED --> RELAY_CONNECTING: 启动 / 退避结束
+    RELAY_CONNECTING --> RELAY_AUTHENTICATING: WS 已打开
+    RELAY_CONNECTING --> RELAY_BACKOFF: 连接失败
+    RELAY_AUTHENTICATING --> PEER_OFFLINE: auth_ok
+    RELAY_AUTHENTICATING --> RELAY_BACKOFF: auth_fail / 10s 超时
+    PEER_OFFLINE --> PEER_HANDSHAKING: 收到 hello（已配对设备）
+    PEER_OFFLINE --> PEER_OFFLINE: 收到 hello（未配对设备）→ 签名的 hello_reject
+    PEER_HANDSHAKING --> PEER_RESUMING: hello_fin 验签通过
+    PEER_HANDSHAKING --> PEER_OFFLINE: 验签失败 / 15s 超时
+    PEER_RESUMING --> PEER_READY: 收到 resume，重放完成并已发出 resume_done
+    PEER_RESUMING --> PEER_OFFLINE: 15s 内没有收到 resume / 帧错误
+    PEER_READY --> PEER_OFFLINE: 心跳 60s 超时 / 帧错误 / 被 unpair
+    PEER_READY --> PEER_READY: 收到新的 hello → 并行握手，成功后才替换（对旧连接发 peer_replaced）
+    PEER_OFFLINE --> RELAY_BACKOFF: relay 断开
+    PEER_HANDSHAKING --> RELAY_BACKOFF: relay 断开
+    PEER_RESUMING --> RELAY_BACKOFF: relay 断开
+    PEER_READY --> RELAY_BACKOFF: relay 断开
+    RELAY_BACKOFF --> RELAY_CONNECTING: 退避结束（1s→60s，±20% 抖动）
+```
+
+- 只有 PEER_READY 状态下才实际发送实时事件，其他状态下事件只写入 outbox 或环形缓冲区。**Claude 的执行不受连接状态影响。**
+- PEER_RESUMING 状态下：重复收到 `resume` 时，以最新的一条为准，从头开始重放。
+- PEER_READY 状态下收到新的 `hello` 时，新握手和旧连接**并行进行**；只有新握手的 `hello_fin` 验签通过后，才替换旧连接。
+- 连续 5 次握手失败时，写一条告警日志；下次握手成功后，在 `settings_info_result` 里附带这条告警。
+
+### 11.3 配对（Agent 端）
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> CODE_ISSUED: 运行 pair（旧码作废）
+    CODE_ISSUED --> VERIFYING: 收到格式合法的 pair_request
+    CODE_ISSUED --> CODE_ISSUED: 格式非法 → 丢弃，不计数
+    CODE_ISSUED --> EXPIRED: 5 分钟
+    VERIFYING --> AWAITING_CONFIRM: MAC 和签名都正确，终端显示设备名和指纹
+    VERIFYING --> CODE_ISSUED: MAC 或签名错误（失败次数 < 3）
+    VERIFYING --> LOCKED: MAC 或签名连续错误 3 次
+    AWAITING_CONFIRM --> PAIRED: 用户输入 y，写入 paired.json（签名），发出 pair_result(ok)
+    AWAITING_CONFIRM --> REJECTED: 用户输入 n / 2 分钟内没有输入，发出 pair_result(fail)
+    PAIRED --> [*]
+    REJECTED --> [*]
+    EXPIRED --> [*]
+    LOCKED --> [*]
+```
+
+### 11.4 会话生命周期（Agent 端）
+
+```mermaid
+stateDiagram-v2
+    [*] --> CLOSED: session_create（只写索引）
+    CLOSED --> SETTINGS_PENDING: 需要启动，且有未确认的设置文件
+    CLOSED --> STARTING: 需要启动，设置文件都已确认或不存在
+    SETTINGS_PENDING --> STARTING: settings_decision 收齐
+    STARTING --> IDLE: initializationResult() 完成且 accountInfo 校验通过
+    STARTING --> CRASHED: 启动失败
+    STARTING --> FAILED: accountInfo 校验失败（认证来源不是 API key）
+    IDLE --> RUNNING: 队列中有消息，送入 SDK
+    RUNNING --> IDLE: 本轮 result，且队列为空
+    RUNNING --> RUNNING: 本轮 result，队列非空，送入下一条
+    RUNNING --> CRASHED: query 抛错 / 进程退出
+    IDLE --> CRASHED: 进程退出
+    IDLE --> CLOSING: 空闲 30 分钟 / 被回收 / 跨天重建 / 设置文件变化
+    RUNNING --> CLOSING: 设置文件变化（先 interrupt）
+    CLOSING --> CLOSED: query.close() 完成
+    CLOSING --> SETTINGS_PENDING: 因设置文件变化而关闭
+    CRASHED --> STARTING: 有新消息，且崩溃计数 < 3（使用 resume）
+    CRASHED --> FAILED: 崩溃计数达到 3
+    FAILED --> [*]
+```
+
+**删除会话（`session_delete`）在各状态下的处理**：
+
+| 当前状态 | 处理 |
+|---|---|
+| CLOSED / SETTINGS_PENDING / CRASHED / FAILED | 直接删除索引 |
+| STARTING | 等启动完成或失败后，再按下面对应的状态处理 |
+| IDLE | `close()` 完成后删除 |
+| RUNNING | 先 `interrupt()`，本轮结束后 `close()`，然后删除 |
+| CLOSING | 关闭完成后删除 |
+
+删除时还要取消挂起的审批（`session_closed`）和文件传输，排队中的消息全部 cancelled。删除完成后推送 `session_deleted`。
+
+| 状态 | 持有 query | 计入并发上限 | 可以被回收 |
+|---|---|---|---|
+| CLOSED / SETTINGS_PENDING / CRASHED / FAILED | 否 | 否 | — |
+| STARTING / RUNNING / CLOSING | 是 | 是 | 否 |
+| IDLE | 是 | 是 | 是（没有进行中的文件传输时） |
+
+- **崩溃计数**：成功完成一轮后清零。
+- **每次状态变化都推送 `status`**。
+- **CLOSED 状态下的 `set_mode` / `set_model`**：写入索引，下次启动时生效。
+
+### 11.5 单轮执行（Agent 端）
+
+挂起请求计数 `pending`：`canUseTool` 进入时 +1，返回时 −1。
+
+```mermaid
+stateDiagram-v2
+    [*] --> QUEUED: user_message（新的 cid），写入持久化队列
+    QUEUED --> REJECTED: 当日费用已达上限 / too_many_active / 会话 FAILED
+    QUEUED --> CANCELLED: cancel_message / interrupt(clearQueue) / 会话被删除
+    QUEUED --> SUBMITTED: 会话 IDLE，送入 SDK，发出 turn_start
+    SUBMITTED --> STREAMING: 文本增量
+    SUBMITTED --> TOOL_RUNNING: 工具调用
+    STREAMING --> TOOL_RUNNING: 工具调用
+    TOOL_RUNNING --> STREAMING: 工具结果返回，继续回复
+    TOOL_RUNNING --> AWAITING_USER: pending 从 0 变为 1
+    STREAMING --> AWAITING_USER: pending 从 0 变为 1
+    AWAITING_USER --> TOOL_RUNNING: pending 回到 0（允许）
+    AWAITING_USER --> STREAMING: pending 回到 0（拒绝 / 超时）
+    SUBMITTED --> INTERRUPTING: 用户中断
+    STREAMING --> INTERRUPTING: 用户中断
+    TOOL_RUNNING --> INTERRUPTING: 用户中断
+    AWAITING_USER --> INTERRUPTING: 用户中断（取消所有挂起请求）
+    INTERRUPTING --> INTERRUPTED: result(error_during_execution)
+    SUBMITTED --> COMPLETED: result(success)
+    STREAMING --> COMPLETED: result(success)
+    TOOL_RUNNING --> COMPLETED: result(success)
+    SUBMITTED --> ERRORED: result(其他错误)
+    STREAMING --> ERRORED: result(其他错误)
+    TOOL_RUNNING --> ERRORED: result(其他错误)
+    AWAITING_USER --> ERRORED: result(其他错误)
+    STREAMING --> BUDGET_EXCEEDED: result(error_max_budget_usd)
+    TOOL_RUNNING --> BUDGET_EXCEEDED: result(error_max_budget_usd)
+    COMPLETED --> [*]
+    INTERRUPTED --> [*]
+    ERRORED --> [*]
+    BUDGET_EXCEEDED --> [*]
+    REJECTED --> [*]
+    CANCELLED --> [*]
+```
+
+- **任何非终态遇到会话崩溃** → 终态 ERRORED，`outcome = session_crashed`；**遇到 Agent 重启** → 终态 ERRORED，`outcome = agent_restarted`（重启后启动时补发）。
+- **所有终态都发 `turn_complete`**，`outcome` 与终态对应（见 5.4）。REJECTED 和 CANCELLED 的费用为 0，并且没有 `turn_start`。
+
+### 11.6 审批请求（Agent 端）
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: canUseTool，推送请求
+    PENDING --> ALLOWED: allow / allow_always（inputHash 匹配）
+    PENDING --> PENDING: inputHash 不匹配 → 忽略该响应
+    PENDING --> ALLOWED: 切换到 bypass 且 approvePending=true（只限权限请求）
+    PENDING --> DENIED: deny
+    PENDING --> TIMED_OUT: 30 分钟
+    PENDING --> CANCELLED: 中断 / signal 触发 / 会话关闭或删除
+    PENDING --> ORPHANED: Agent 重启
+    ALLOWED --> [*]
+    DENIED --> [*]
+    TIMED_OUT --> [*]: 返回 deny，推送 request_cancelled(timeout)
+    CANCELLED --> [*]: 推送 request_cancelled(interrupted / session_closed)
+    ORPHANED --> [*]: 推送 request_cancelled(agent_restarted)
+```
+
+- 进入终态后，同一 reqId 的任何响应都回复 `request_cancelled {already_resolved}`。
+- **App 端状态**：`SHOWN → ANSWERED_LOCAL → RESOLVED`，或者 `SHOWN → DISMISSED`（收到 `request_cancelled`）。ANSWERED_LOCAL 状态下重连时自动重发答案。如果 epoch 变化，清空所有 ANSWERED_LOCAL 记录。
+
+### 11.7 文件传输
+
+**发送方**
+
+```mermaid
+stateDiagram-v2
+    [*] --> OFFERED: 发出 file_offer
+    OFFERED --> TRANSFERRING: file_ack(received=n)
+    OFFERED --> REJECTED: error（超出上限 / 路径被拒绝）
+    TRANSFERRING --> TRANSFERRING: file_ack，继续发送
+    TRANSFERRING --> PAUSED: 断线
+    TRANSFERRING --> VERIFYING: 全部分块已发出
+    VERIFYING --> DONE: file_complete(ok)
+    VERIFYING --> FAILED: file_complete(fail)
+    VERIFYING --> PAUSED: 断线（没有收到 file_complete）
+    PAUSED --> OFFERED: 重连，用同一个 fileId 重新发 offer
+    PAUSED --> EXPIRED: 24 小时
+    OFFERED --> CANCELLED: 本方取消 / 收到 file_cancel
+    TRANSFERRING --> CANCELLED: 本方取消 / 收到 file_cancel
+    PAUSED --> CANCELLED: 本方取消
+    VERIFYING --> CANCELLED: 收到 file_cancel
+    DONE --> [*]
+    FAILED --> [*]
+    REJECTED --> [*]
+    CANCELLED --> [*]
+    EXPIRED --> [*]
+```
+
+**接收方**
+
+```mermaid
+stateDiagram-v2
+    [*] --> RECEIVING: file_offer 校验通过，回复 file_ack(已有块数)
+    [*] --> REJECTED: 超出上限 / 路径被拒绝 / sid 无效（文件名只清洗，不拒绝）
+    RECEIVING --> RECEIVING: 收到分块并写入；每 8 块回一次 ack
+    RECEIVING --> STALLED: 断线
+    STALLED --> RECEIVING: 收到同一 fileId 的 offer，回复已有块数
+    RECEIVING --> VERIFYING: 收齐全部分块
+    VERIFYING --> DONE: sha256 一致，移动到最终位置，回复 file_complete(ok)
+    VERIFYING --> FAILED: sha256 不一致，删除临时文件，回复 file_complete(fail)
+    DONE --> DONE: 再次收到同一 fileId 的 offer → 回复 file_complete(ok)
+    RECEIVING --> CANCELLED: 收到 file_cancel / 本方取消（发出 file_cancel）
+    STALLED --> CANCELLED: 收到 file_cancel / 本方取消
+    STALLED --> EXPIRED: 24 小时，删除临时文件
+    FAILED --> [*]
+    REJECTED --> [*]
+    CANCELLED --> [*]
+    EXPIRED --> [*]
+```
+
+DONE 状态的记录保留 24 小时，用于响应重复的 offer，之后清理。
+
+### 11.8 App 消息发送
+
+```mermaid
+stateDiagram-v2
+    [*] --> DRAFT
+    DRAFT --> QUEUED_LOCAL: 发送（生成 cid，写入发件箱）
+    QUEUED_LOCAL --> SENDING: 连接为 CONNECTED
+    QUEUED_LOCAL --> WITHDRAWN: 用户撤回（尚未发出）
+    SENDING --> DELIVERED: received(cid)
+    SENDING --> QUEUED_LOCAL: 断线（不计入重试次数）
+    SENDING --> QUEUED_LOCAL: 10s 内没收到 received（重试次数 +1）
+    QUEUED_LOCAL --> FAILED: 重试次数超过 20
+    FAILED --> QUEUED_LOCAL: 用户点"重试"（重试次数清零）
+    DELIVERED --> PROCESSING: turn_start 包含该 cid
+    DELIVERED --> CANCELLING: 用户撤回（发 cancel_message）
+    CANCELLING --> CANCELLED: turn_complete(cancelled)
+    CANCELLING --> PROCESSING: turn_start（撤回晚了一步）
+    DELIVERED --> CANCELLED: turn_complete(cancelled)
+    DELIVERED --> REJECTED: turn_complete(rejected) / 与该 cid 对应的 error
+    PROCESSING --> DONE: turn_complete（completed / interrupted / errored / budget_exceeded / session_crashed / agent_restarted）
+    DONE --> [*]
+    REJECTED --> [*]
+    CANCELLED --> [*]
+    WITHDRAWN --> [*]
+```
+
+| 状态 | 气泡 |
+|---|---|
+| QUEUED_LOCAL | 时钟"待发送" |
+| SENDING | 转圈 |
+| DELIVERED | 单勾；如果会话正在执行，额外显示"排队中" |
+| CANCELLING | 单勾 +"撤回中" |
+| PROCESSING / DONE | 双勾；DONE 时如果 outcome 不是 completed，显示对应提示 |
+| REJECTED / FAILED | 红色感叹号，可以查看原因或重试 |
+| CANCELLED / WITHDRAWN | 灰色"已撤回" |
+
+### 11.9 语音输入（v2.2）
+
+```mermaid
+stateDiagram-v2
+    [*] --> UNAVAILABLE: 没有识别服务
+    [*] --> IDLE: 有识别服务
+    IDLE --> REQUESTING_PERMISSION: 按住（尚未授权）
+    REQUESTING_PERMISSION --> IDLE: 拒绝（显示说明 / 引导去系统设置）
+    REQUESTING_PERMISSION --> IDLE: 授权（提示"请重新按住说话"）
+    IDLE --> LISTENING: 按住（已授权）
+    LISTENING --> LISTENING: 部分结果，更新输入框
+    LISTENING --> CANCELLING: 上滑
+    LISTENING --> FINALIZING: 松开
+    LISTENING --> ERROR: 识别出错 / 达到 60s 上限
+    CANCELLING --> IDLE: 恢复说话前的内容
+    FINALIZING --> IDLE: 最终结果填入输入框（不自动发送）
+    FINALIZING --> ERROR: 3s 内没有最终结果
+    ERROR --> IDLE: 提示错误，保留已识别的部分
+```
+
+授权后不会直接开始录音，因为系统弹窗会打断"按住"这个手势，需要你重新按住说话。
+
+### 11.10 设置文件确认（SettingsTrust，每个设置文件一个）
+
+```mermaid
+stateDiagram-v2
+    [*] --> UNKNOWN: 第一次发现该文件
+    UNKNOWN --> REVIEW_PENDING: 推送 settings_review
+    REVIEW_PENDING --> TRUSTED: 用户确认，保存 (path, sha256)
+    REVIEW_PENDING --> DISTRUSTED: 用户拒绝，保存 (path, sha256)
+    TRUSTED --> REVIEW_PENDING: 哈希变化
+    DISTRUSTED --> REVIEW_PENDING: 哈希变化
+    TRUSTED --> [*]: 文件被删除
+    DISTRUSTED --> [*]: 文件被删除
+```
+
+- **TRUSTED**：该来源加入 `settingSources`。
+- **DISTRUSTED**：该来源不加载，会话照常启动。之后如果文件哈希没变，不再询问；在设置页可以重新审查。
+- **REVIEW_PENDING**：会话停在 SETTINGS_PENDING 状态（见 11.4）。
+
+### 11.11 状态机测试用例（SM）
+
+| 编号 | 状态机 | 场景 | 预期 | 版本 | 方式 |
+|---|---|---|---|---|---|
+| SM-01 | App 连接 | 完整走一遍正常路径 | 每一步状态和界面文字正确 | 2.0 | 自动 + 真机 |
+| SM-02 | App 连接 | 每个有超时的状态分别超时 | 都进入 BACKOFF | 2.0 | 自动 |
+| SM-03 | App 连接 | 退避序列 | 1、2、4、8、16、30、30 秒（±20%）；网络恢复时立即重连 | 2.0 | 自动 |
+| SM-04 | App 连接 | 连续 3 次验签失败 | 退避上限提高到 5 分钟，显示警告，**仍然继续重试** | 2.0 | 自动 |
+| SM-05 | App 连接 | 非 CONNECTED 状态下发消息 | 进入发件箱 | 2.0 | 自动 |
+| SM-06 | App 连接 | CONNECTED 时 Mac 重启 | → BACKOFF → … → CONNECTED，消息不丢 | 2.0 | 自动 |
+| SM-07 | App 连接 | Mac 离线时连接 | WAITING_DESKTOP，每 30 秒重试；Mac 上线后完成握手 | 2.0 | 自动 + 真机 |
+| SM-08 | App 连接 | relay 密码错误 | AUTH_FAILED，不再自动重连；修改密码后回到 DISCONNECTED | 2.0 | 自动 |
+| SM-09 | App 连接 | CONNECTED 时注入篡改的帧 | BACKOFF → 重新握手 | 2.0 | 自动 |
+| SM-10 | App 连接 | 签名有效的 hello_reject(version) | VERSION_MISMATCH，停止重连 | 2.0 | 自动 |
+| SM-11 | App 连接 | 签名有效的 hello_reject(unpaired) | UNPAIRED | 2.0 | 自动 |
+| SM-12 | App 连接 | 在 CONNECTED 和 BACKOFF 状态下分别退出登录 | DISCONNECTED，心跳和前台服务都停止 | 2.0 | 自动 |
+| SM-13 | App 连接 | PAIRING 60 秒超时 | UNPAIRED | 2.0 | 自动 |
+| SM-14 | App 连接 | 连续 3 次收到 peer_replaced | 停止自动重连，进入 DISCONNECTED 并提示 | 2.0 | 自动 |
+| SM-15 | Agent 对端 | PEER_READY 时收到新的 hello | 并行握手；成功后旧连接收到 peer_replaced；失败则旧连接不受影响 | 2.0 | 自动 |
+| SM-16 | Agent 对端 | 手机离线期间 Claude 继续执行 | 任务完成，事件进入 outbox，重连后重放 | 2.0 | 自动 |
+| SM-17 | Agent 对端 | relay 断开 | RELAY_BACKOFF，退避上限 60 秒；重连后等待手机握手 | 2.0 | 自动 |
+| SM-18 | Agent 对端 | 用错误密码登录 relay | RELAY_BACKOFF | 2.0 | 自动 |
+| SM-19 | Agent 对端 | 握手后 15 秒内没有收到 resume | PEER_OFFLINE | 2.0 | 自动 |
+| SM-20 | Agent 对端 | PEER_RESUMING 时收到第二条 resume | 以新的为准，从头重放 | 2.0 | 自动 |
+| SM-21 | Agent 对端 | 连续 5 次握手失败 | 写告警日志；下次成功后 App 能看到这条告警 | 2.0 | 自动 |
+| SM-22 | 配对 | 连续 3 次 MAC 错误 | LOCKED，正确的配对码也不再接受 | 2.0 | 自动 |
+| SM-23 | 配对 | 错 1 次后用正确的码配对 | 进入 AWAITING_CONFIRM，输入 y 后 PAIRED | 2.0 | 自动 |
+| SM-24 | 配对 | AWAITING_CONFIRM 状态 2 分钟没有输入 | REJECTED | 2.0 | 自动 |
+| SM-25 | 配对 | 重新运行 pair | 旧配对码作废 | 2.0 | 自动 |
+| SM-26 | 会话 | CLOSED → STARTING → IDLE → RUNNING → IDLE | 每次变化都推送 status | 2.0 | 自动 |
+| SM-27 | 会话 | 启动失败 | CRASHED，崩溃计数 +1 | 2.0 | 自动 |
+| SM-28 | 会话 | IDLE 时进程退出 | CRASHED | 2.0 | 自动 |
+| SM-29 | 会话 | 崩溃计数 | 崩溃 2 次后成功一轮，计数清零；之后再崩溃 3 次才进入 FAILED | 2.0 | 自动 |
+| SM-30 | 会话 | 未确认的设置文件 | SETTINGS_PENDING；确认后进入 STARTING | 2.0 | 自动 |
+| SM-31 | 会话 | 执行中设置文件变化 | interrupt → CLOSING → SETTINGS_PENDING | 2.0 | 自动 |
+| SM-32 | 会话 | CLOSED 状态收到 SDK 的 result（非法事件） | 写警告，状态不变 | 2.0 | 自动 |
+| SM-33 | 会话 | 在 RUNNING / STARTING / CRASHED / FAILED 状态下删除 | 行为符合 11.4 的表 | 2.1 | 自动 |
+| SM-34 | 单轮执行 | 每种终态都发 turn_complete | outcome 正确；rejected 和 cancelled 费用为 0 且没有 turn_start | 2.0 | 自动 |
+| SM-35 | 单轮执行 | 第一个事件就是工具调用，随后报错 | SUBMITTED → TOOL_RUNNING → ERRORED | 2.0 | 自动 |
+| SM-36 | 单轮执行 | 审批 30 分钟超时 | AWAITING_USER → STREAMING，本轮继续 | 2.0 | 自动 |
+| SM-37 | 单轮执行 | 2 个并发审批，一个允许一个拒绝 | pending 1 → 2 → 1 → 0，最后离开 AWAITING_USER | 2.0 | 自动 |
+| SM-38 | 单轮执行 | 会话崩溃时本轮正在执行 | ERRORED，outcome 为 session_crashed | 2.0 | 自动 |
+| SM-39 | 单轮执行 | 本轮正在执行时 Agent 重启 | 重启后补发 turn_complete，outcome 为 agent_restarted | 2.0 | 自动 |
+| SM-40 | 单轮执行 | 达到预算 | BUDGET_EXCEEDED | 2.0 | 自动 |
+| SM-41 | 单轮执行 | 只有工具调用、没有文字就结束 | TOOL_RUNNING → COMPLETED | 2.0 | 自动 |
+| SM-42 | 审批 | 每种终态之后再收到响应 | 都回复 already_resolved | 2.0 | 自动 |
+| SM-43 | 审批（App） | ANSWERED_LOCAL 状态下断线重连 | 自动重发答案 | 2.0 | 自动 |
+| SM-44 | 审批（App） | epoch 变化 | 清空 ANSWERED_LOCAL 记录 | 2.0 | 自动 |
+| SM-45 | 审批 | 删除带有挂起审批的会话 | request_cancelled(session_closed) | 2.1 | 自动 |
+| SM-46 | 文件传输 | 发送方 PAUSED → 重新 offer → 续传 | 接收方从 STALLED 回到 RECEIVING，回复正确的已有块数 | 2.1 | 自动 |
+| SM-47 | 文件传输 | VERIFYING 状态下断线 | 发送方进入 PAUSED，重新 offer；接收方回复 file_complete(ok) | 2.1 | 自动 |
+| SM-48 | 文件传输 | 发送方和接收方分别取消 | 两端都进入 CANCELLED，临时文件被清理 | 2.1 | 自动 |
+| SM-49 | 文件传输 | PAUSED 状态 24 小时 | EXPIRED | 2.1 | 自动 |
+| SM-50 | 消息发送 | 10 秒没收到 received | 用同一个 cid 重发，重试次数 +1；Agent 只处理一次 | 2.0 | 自动 |
+| SM-51 | 消息发送 | 长时间离线（断线 50 次） | 不进入 FAILED（断线不计入重试次数） | 2.0 | 自动 |
+| SM-52 | 消息发送 | 重试超过 20 次 | FAILED；点"重试"回到 QUEUED_LOCAL | 2.0 | 自动 |
+| SM-53 | 消息发送 | 撤回时这条消息恰好开始执行 | CANCELLING → PROCESSING | 2.0 | 自动 |
+| SM-54 | 消息发送 | 每个状态的气泡显示 | 与 11.8 的表一致 | 2.0 | 真机 |
+| SM-55 | 语音 | 首次授权后 | 回到 IDLE，提示重新按住 | 2.2 | 真机 |
+| SM-56 | 语音 | 说话超过 60 秒 | ERROR，保留已识别的文字 | 2.2 | 真机 |
+| SM-57 | 语音 | 松开后 3 秒没有最终结果 | ERROR，保留已识别的部分 | 2.2 | 真机 |
+| SM-58 | 设置确认 | TRUSTED 的文件哈希变化 | REVIEW_PENDING | 2.0 | 自动 |
+| SM-59 | 设置确认 | DISTRUSTED 的文件哈希没变 | 不再询问 | 2.0 | 自动 |
