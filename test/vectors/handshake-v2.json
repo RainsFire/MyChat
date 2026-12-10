@@ -1,0 +1,102 @@
+{
+  "description": "MyChat v2 密码学测试向量。签名带随机性：验证签名，复算其余字段。plaintext 按 JSON.stringify 的字节加密。",
+  "keys": {
+    "macIdentity": {
+      "scalar": "1111111111111111111111111111111111111111111111111111111111111111",
+      "publicRaw": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q=",
+      "fingerprint": "K60P1hDZnq5EPpMqJhQryh5fqZW0UYRSgn547x8xf/A="
+    },
+    "appIdentity": {
+      "scalar": "2222222222222222222222222222222222222222222222222222222222222222",
+      "publicRaw": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+      "deviceId": "b8ZqkEhhccpptRK+GF1mpw=="
+    },
+    "macEphemeral": {
+      "scalar": "4444444444444444444444444444444444444444444444444444444444444444",
+      "publicRaw": "BFs2iQ2svXyalrt0oe4os9LXW3LgmiDvJc+Ob9ip8DUNDhS+2NRoKjTYNTi9/1uW6JpmZuwNtXRdAvoSEAct91o="
+    },
+    "appEphemeral": {
+      "scalar": "3333333333333333333333333333333333333333333333333333333333333333",
+      "publicRaw": "BFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE="
+    }
+  },
+  "pairing": {
+    "qr": {
+      "v": 2,
+      "pairId": "VVVVVVVVVVVVVVVVVVVVVQ==",
+      "k": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY=",
+      "macFp": "K60P1hDZnq5EPpMqJhQryh5fqZW0UYRSgn547x8xf/A=",
+      "relay": "ws://relay.test:9091"
+    },
+    "request": {
+      "type": "pair_request",
+      "pairId": "VVVVVVVVVVVVVVVVVVVVVQ==",
+      "appPub": "BNZak5d8qj0bCBhS/1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc/3bZ1XwW9UHw8Uz/OnJEoU=",
+      "deviceName": "vector-device",
+      "mac": "dDX0A2+530fRjBbG7sdtVZCCS1fOMVbXvtlcDibpTPY=",
+      "sig": "ID1x2Cjn4+BkByQ38diNnSvXHblkVPXAvbHK4KDyJ6tEIVx7wD2ef5GHm2dnQ5BQE5dopZOm2UX0btWSccKcvg=="
+    }
+  },
+  "handshake": {
+    "hello": {
+      "type": "hello",
+      "versions": [
+        2
+      ],
+      "deviceId": "b8ZqkEhhccpptRK+GF1mpw==",
+      "eA": "BFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE=",
+      "nA": "oaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaE="
+    },
+    "helloAck": {
+      "type": "hello_ack",
+      "v": 2,
+      "eM": "BFs2iQ2svXyalrt0oe4os9LXW3LgmiDvJc+Ob9ip8DUNDhS+2NRoKjTYNTi9/1uW6JpmZuwNtXRdAvoSEAct91o=",
+      "nM": "srKysrKysrKysrKysrKysrKysrKysrKysrKysrKysrI=",
+      "box": "FYIQAgdD4IuTHR/fdFwPFlf7ABAvVIRsHMJtnSS1WyB/vhr2IV8zJ5pf9Q0FAdKyhuMyJSS/UXNdLU2dm9d+rYbSAnj6xS2Hjv2TuAvmtE0="
+    },
+    "helloFin": {
+      "type": "hello_fin",
+      "box": "REo7LPbZ4HyTr49p8lVWKDUArhMJG3Th8rEDoeiGe1ltHafX7LyOEGiKo05nlBan+DcyZD65E4N03G/f9iwxaVX1tl82dyo1sFmuDBjg5Lk="
+    },
+    "th3": "vS38wvcVO8A6mvrtEyO4sLiiwRl9BwW7orXRfpkI11k=",
+    "connId": "vS38wvcVO8A6mvrtEyO4sA==",
+    "trafficA2M": "cU0Zv3GllfA8pxcWO1vM0ouSCq7L8hucC/6YGcRC/9E=",
+    "trafficM2A": "6KWZFiQRZ9vY9fbW7W7W0qv5EJk8e5hxy31RgqzMBgI="
+  },
+  "frames": [
+    {
+      "dir": "A2M",
+      "counter": 0,
+      "plaintext": {
+        "v": 2,
+        "type": "resume",
+        "lastSeq": 0,
+        "epoch": "AAAAAAAAAAAAAAAAAAAAAA=="
+      },
+      "payload": "QTJNAAAAAAAAAAAAlaD5EJYHJMdVVfEOj/X/oVwQYsBfjP2zkz/I3FYciVDy5eoCVZdCeyVk1UiANS+L3HAbBn7hS7IiNbeJqg0kj68oXoGDQ/x9iH+px4/bVo0B2XKMI9s="
+    },
+    {
+      "dir": "A2M",
+      "counter": 1,
+      "plaintext": {
+        "v": 2,
+        "type": "ping",
+        "t": 1
+      },
+      "payload": "QTJNAAAAAAAAAAABj8SzkKmEHEU9VwrS1B04Udi4gXpNPcxRi1pLkz1x+3pemh8HtqUmViV1Tg=="
+    },
+    {
+      "dir": "M2A",
+      "counter": 0,
+      "plaintext": {
+        "v": 2,
+        "type": "pong",
+        "t": 1,
+        "seq": 1,
+        "ts": 1765400000000,
+        "s": "中文"
+      },
+      "payload": "TTJBAAAAAAAAAAAAs9T/PeoNPlTHcKijBHhLkNi3ZAfvqJr2gx0UIt6M3I24zrhR+K/Yhy9Rgj0qwtPaZf/oUNS2jf1bBHc9acA/J387OEXdRHIca2v3Z54S+dmCgNQ="
+    }
+  ]
+}

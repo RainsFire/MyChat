@@ -121,16 +121,18 @@ v1 的握手是**裸 ECDH**，没有签名，也不校验公钥。再加上 WS �
 
 ```
 App → Mac  hello      { versions:[2], deviceId, eA, nA }
-Mac → App  hello_ack  { v: 2, eM, nM, box: Enc(k_hs_m2a, { macId, sigM(TH2) }) }
+Mac → App  hello_ack  { v: 2, eM, nM, box: Enc(k_hs_m2a, sigM(TH2)) }
 App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 ```
 
 - `eA` / `eM`：临时 P-256 公钥（已做曲线校验）；`nA` / `nM`：各 32 字节随机数。
 - `deviceId` = SHA-256(appPub) 的前 16 字节，用于找到对应的已配对公钥。这会暴露"哪台设备在连"这一元数据，单用户场景下可以接受。
 - 共享秘密 `ss = ECDH(eA, eM)`。
-- **转录哈希**：
-  - `TH2 = SHA-256("mychat-hs-v2" ‖ hello 原始字节 ‖ hello_ack 中除 box 外的原始字节)`
-  - `TH3 = SHA-256(TH2 ‖ hello_ack 原始字节)`
+- **转录哈希**（用长度前缀拼接的字段计算，`LP(x)` = 4 字节大端长度 ‖ x；**不用 JSON 原始字节**，因为 Node 和 Kotlin 的 JSON 序列化细节不同）：
+  - `TH2 = SHA-256("mychat-hs-v2" ‖ LP(versions 每项 1 字节) ‖ LP(deviceId) ‖ LP(eA) ‖ LP(nA) ‖ LP(v 1 字节) ‖ LP(eM) ‖ LP(nM))`
+  - `TH3 = SHA-256(TH2 ‖ box2)`（hello_ack 的其余字段已经包含在 TH2 里）
+- **握手阶段的 box**：AES-256-GCM，IV 全零（每把握手密钥只加密一次），AAD 分别是 TH2 和 TH3，明文就是 64 字节签名。
+- **配对和拒绝消息**也用同样的长度前缀编码计算 MAC 和签名（实现见 `agent/v2/wire.js`）。
 - **握手密钥**：`k_hs_a2m, k_hs_m2a = HKDF(ss, salt = nA ‖ nM, info = "mychat hs" ‖ TH2)`。
 - **传输密钥**：`k_a2m, k_m2a = HKDF(ss, salt = nA ‖ nM, info = "mychat traffic" ‖ TH3)`。
 - **连接 ID**：`connId = TH3` 的前 16 字节。
