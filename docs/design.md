@@ -49,13 +49,11 @@ Android 手机 ←WS→ 阿里云中继服务器 ←WS→ Mac (Claude CLI)
 
 #### 连接中断时审批对话框
 
-WebSocket 断开时：关闭所有弹窗（审批/选择）→ 提示"连接已断开，操作已取消" → Mac 端向 CLI stdin 写入 n（拒绝）让 CLI 继续运行。
+WebSocket 断开时：关闭所有弹窗（审批/选择）→ 提示"连接已断开，操作已取消"。（`-p` 单次模式下 CLI 进程无 stdin 交互，权限/选择响应为协议预留位）
 
 #### 模式切换与进行中操作
 
-切换前检查是否有等待审批的请求或未完成的回复：
-- 有 → 提示"Claude 正在执行任务，切换模式将中断当前操作，是否继续？"→ 用户确认后 interrupt + 重启 CLI
-- 无 → 直接切换
+模式切换即时生效（仅更新标志位，进行中的回复不受影响），下一条消息按新模式参数启动 CLI 进程。
 
 #### 离线消息发送
 
@@ -102,7 +100,8 @@ AndroidManifest 配置 `android:usesCleartextTraffic="true"`，并添加 `networ
 - 文件传输
 - 消息撤回/编辑
 - 多会话管理
-- 图片发送/接收
+
+（图片发送/识别已于 v1.4 实现，见 1.7 待办 1）
 
 ### 1.6 后期扩展计划
 
@@ -190,12 +189,13 @@ App 选择/拍摄图片 → base64 加密发送给 Mac → Agent 保存为文件
 - 每个连接阶段有明确超时（认证 10s、握手 15s、心跳 60s）
 - 状态机驱动：DISCONNECTED → CONNECTING → AUTHENTICATING → HANDSHAKING → CONNECTED
 - 加密失败提示用户重试，不静默丢弃
-- 自动重连：连接断开后 3 秒自动重连，用户主动退出不触发
+- 自动重连：手机端断开后 3 秒自动重连（用户主动退出不触发）；Agent 端指数退避（1s 起、上限 60s）
+- 消息缓冲（v1.5 Fix 1）：CLI 输出在 Agent 侧加密暂存，连接恢复且密钥就绪后自动回放，不再静默丢弃
 - 应用层心跳：每 25 秒发送 ping，防止 relay 60 秒超时
 
 #### 实现 CLI 交互
 
-Agent 使用 Claude CLI **`-p` 单次模式**（每次消息启动新进程）：
+Agent 使用 Claude CLI **`-p` 单次模式**（每条消息启动新进程）：
 
 ```
 用户发消息 → claude -p "text" --output-format stream-json --verbose → 解析 stdout → 转发到手机
@@ -203,18 +203,12 @@ Agent 使用 Claude CLI **`-p` 单次模式**（每次消息启动新进程）�
 
 通过 `--resume <session_id>` 保持多轮对话上下文。每条消息独立进程，不会因 CLI 崩溃影响整体稳定性。
 
-#### 实现完整 CLI 交互
+stdout 解析规则：
+1. **assistant 文本块** → 转发 `chat_reply`；`result` 消息 → `chat_complete`
+2. **permission_request / choice_request** 消息类型 → 转发手机（兜底保留；`-p` 模式下 CLI 实际不会输出此类消息）
+3. 非 JSON 行 → 原样转发 `chat_reply`
 
-Agent 使用 Claude CLI **交互模式**（常驻进程），而非一次性 `-p` 模式：
-
-```
-用户发消息 → 写入 stdin → Claude 处理 → 读取 stdout → 转发到手机
-```
-
-Agent 解析 stdout 区分三种输出：
-1. **聊天回复** → 转发 `chat_reply` / `chat_complete`
-2. **权限请求** → 转发 `permission_request`，等待手机审批
-3. **选项列表** → 转发 `choice_request`，等待手机选择
+权限模式经 CLI 启动参数控制（v1.5 Fix 3），见 2.4。上下文溢出时自动重置会话并重试（最多 2 次），重置前发送 `session_changed` 通知。
 
 ### 2.3 用户界面设计
 
@@ -250,12 +244,12 @@ Agent 解析 stdout 区分三种输出：
 | 模式 | CLI 标志 | 行为 | 适合场景 |
 |------|---------|------|---------|
 | Auto | `--dangerously-skip-permissions` | Claude 完全自主执行，无需审批 | 信任 Claude 自动完成任务 |
-| Default | 默认模式 | 每个工具调用需手机端审批 | 需要控制 Claude 操作 |
-| Plan | plan mode | 只规划不执行 | 先看方案再决定是否执行 |
+| Default | 无额外参数 | CLI 按默认规则处理；`-p` 模式下无法交互授权，需授权的操作会被跳过 | 需要限制 Claude 的敏感操作 |
+| Plan | `--permission-mode plan` | 只规划不执行 | 先看方案再决定是否执行 |
 
 ### 2.5 数据存储
 
-- **手机端**：Room + SQLCipher 加密数据库，聊天记录本地存储
+- **手机端**：Room 数据库，聊天记录本地存储（未加密）
 - **Mac 端**：better-sqlite3，聊天记录本地存储
 - **中继服务器**：不存储任何消息，只转发
 
@@ -439,15 +433,18 @@ Agent 解析 stdout 区分三种输出：
 │   ├── server.js             # HTTP + WebSocket 服务器
 │   ├── router.js             # 消息路由
 │   ├── auth.js               # 用户认证 (bcrypt)
-│   └── crypto.js             # ECDH/AES-256-GCM
+│   ├── crypto.js             # ECDH/AES-256-GCM（未被 server 引用，预留）
+│   └── test/                 # relay / e2e / timing / notification 测试
 │
 ├── agent/                    # Mac 桌面客户端 (Node.js)
 │   ├── package.json
-│   ├── agent.js              # 主程序
+│   ├── agent.js              # 主程序（消息缓冲 + 指数退避重连）
 │   ├── crypto.js             # 加密模块
-│   ├── claude-cli.js         # CLI 进程管理
+│   ├── claude-cli.js         # CLI 进程管理（会话跟踪 + 模式控制）
+│   ├── session.js            # session_id 持久化
 │   ├── store.js              # SQLite 存储
-│   └── com.mychat.agent.plist # launchd 配置
+│   ├── com.mychat.agent.plist / com.mychat.agent.sit.plist  # launchd 配置（生产/SIT）
+│   └── test/                 # agent / session / fixes 测试
 │
 ├── app/                      # Android App (Kotlin + Compose)
 │   ├── build.gradle.kts
@@ -457,40 +454,49 @@ Agent 解析 stdout 区分三种输出：
 │       ├── di/AppModule.kt
 │       ├── log/AppLogger.kt, CrashHandler.kt
 │       ├── notification/NotificationHelper.kt
+│       ├── service/ChatService.kt
 │       ├── data/api/RelayClient.kt, RelayProtocol.kt
 │       ├── data/crypto/ECDHCrypto.kt, AESCipher.kt
 │       ├── data/db/AppDatabase.kt, MessageDao.kt, MessageEntity.kt
 │       ├── data/repository/ChatRepository.kt
-│       ├── ui/ChatScreen.kt, ChatViewModel.kt, components/, theme/
+│       ├── data/store/CredentialStore.kt
+│       ├── ui/ChatScreen.kt, LoginScreen.kt, ChatViewModel.kt, components/, theme/
 │       └── util/KeystoreHelper.kt
 │
-└── docs/design.md            # 本文档
+└── docs/                     # 设计文档、Bug 根因分析、修复方案
 ```
 
 ### 4.2 通信协议完整定义
 
 | 消息类型 | 方向 | 内容 |
 |---------|------|------|
-| auth | 客户端 → 中继 | {username, password} |
+| auth | 客户端 → 中继 | {username, password, device:"mobile"/"desktop"} |
 | auth_ok | 中继 → 客户端 | {} |
 | auth_fail | 中继 → 客户端 | {reason} |
 | key_init | 手机 → Mac | {publicKey} |
 | key_response | Mac → 手机 | {publicKey} |
 | chat_message | 手机 → Mac | {content} |
 | chat_reply | Mac → 手机 | {content} |
-| chat_complete | Mac → 手机 | {done:true} |
+| chat_complete | Mac → 手机 | {} |
+| image_message | 手机 → Mac | {imageBase64, text}（v1.4） |
+| image_ack | Mac → 手机 | {success}（v1.4） |
 | set_mode | 手机 → Mac | {mode:"auto"/"default"/"plan"} |
 | mode_changed | Mac → 手机 | {mode} |
 | permission_request | Mac → 手机 | {action, details} |
-| permission_response | 手机 → Mac | {result:"approve"/"deny"} |
+| permission_response | 手机 → Mac | {response:"approve"/"deny"} |
 | choice_request | Mac → 手机 | {options:[]} |
 | choice_response | 手机 → Mac | {selected:index} |
 | interrupt | 手机 → Mac | {} |
-| device_status | 中继 → 手机 | {device:"desktop", online:boolean} |
+| session_changed | Mac → 手机 | {sessionId}（v1.5） |
+| reset_session | 手机 → Mac | {}（v1.5，Agent 已支持，App 端未接入） |
+| session_reset_ok | Mac → 手机 | {}（v1.5，同上） |
+| query_session_status | 手机 → Mac | {}（v1.5，Agent 已支持，App 端未接入） |
+| session_status | Mac → 手机 | {hasSession, createdAt}（v1.5，同上） |
+| device_status | 中继 → 客户端 | {device, online:boolean} |
 | query_device_status | 手机 → 中继 | {} |
 | ping | 双向 | {} |
 | pong | 双向 | {} |
-| upload_crash_log | 手机 → Mac | {logContent} |
+| upload_crash_log | 手机 → Mac | {content}（协议预留，App 端未实现上传） |
 | crash_log_received | Mac → 手机 | {} |
 
 ### 4.3 UI testTag 对照表
@@ -651,16 +657,19 @@ log.error() → console.error() → EPIPE → uncaughtException → log.error() 
 | 日志单文件大小限制 | 2026-05-03 日志膨胀至 22GB 证明按天滚动不够，必须加单文件上限（如 100MB） |
 | 系统消息气泡 | 状态栏 + Snackbar 替代，更简单直观 |
 
-### 5.4 待修复问题
+### 5.4 已知问题与限制
 
 | 问题 | 描述 | 优先级 | 状态 |
 |------|------|--------|------|
-| App 切后台未收到回复 | App 切出去后，PC 端回复了，但 App 端没有收到通知或消息 | P0 | 待修复 |
+| App 切后台未收到回复 | v1.5 Fix 1 消息缓冲机制已修复：CLI 输出暂存 Agent，重连后回放 | P0 | 已修复（v1.5） |
+| default 模式无真实审批 | `-p` 模式下 CLI 无交互授权通道，需授权的工具会被跳过；`respondPermission` 写 stdin 为无效路径（协议预留位） | P1 | 已知限制 |
+| 响应中连发消息 | 新消息会终止当前回复进程并重启 CLI，无排队机制 | P2 | 已知限制 |
+| 断线期间缓冲消息用旧密钥加密 | 重连后双方重新握手换新密钥，旧密钥加密的缓冲消息 App 端无法解密（被安全丢弃） | P2 | 已知限制 |
 
 ### 5.5 后期扩展注意事项
 
 | 扩展功能 | 设计预留 | 后期实现注意 |
 |---------|---------|-------------|
-| 图片发送 | contentType="image" 预留 | 需处理大文件分块传输 |
+| 图片发送 | 已实现（v1.4，base64 内联传输） | 大图改走分块传输（见 1.7 待办 2/3） |
 | 文件传输 | MessageEntity 预留 | 需考虑传输中断恢复 |
 | 多会话 | conversationId 预留 | 需解决 Mac 端多 session 管理 |

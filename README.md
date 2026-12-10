@@ -145,7 +145,10 @@ node agent/test/test-agent.js
 # 会话持久化测试（6个场景）
 node agent/test/test-session.js
 
-# 全部运行（181 个断言）
+# Bug 修复验证测试（21 assertions）
+node agent/test/test-fixes.js
+
+# 全部运行（226 个断言：relay 22 + e2e 21 + notification 77 + timing 31 + agent 24 + session 30 + fix 21）
 ```
 
 ## 更新日志
