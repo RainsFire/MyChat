@@ -150,7 +150,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 - **nonce**：`方向标记(4 字节: "A2M\0" 或 "M2A\0") ‖ 计数器(8 字节，大端，从 0 开始)`。**接收方要求计数器严格每次 +1**，否则立即断开连接，这样同一连接内的重放、重排、丢帧都能检测到。
 - **AAD**：`方向标记 ‖ connId`。
 - **计数器上限**：达到 2^32 时主动重新握手（实际用不到）。
-- **心跳**：加密的 `ping` / `pong`，每 25 秒一次，60 秒收不到就断开。双方都按这个规则。
+- **心跳**：加密的 `ping` / `pong`，每 25 秒一次，60 秒收不到就断开。双方都按这个规则。App 在 CONNECTED 后才开始发 ping，所以 Agent 的 60 秒计时**只在 PEER_READY 生效**；PEER_RESUMING 期间由 15 秒的 resume 计时器负责（随重放进展重置，见 RL-18）。
 - 业务层的 `seq` / `cid` 只用于**跨连接**去重和补发（见 5.3）。
 
 ### 3.6 relay 账号密码
@@ -420,7 +420,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 ### 5.3 可靠送达
 
 **原则**：
-- **同一时间只有一个活跃对端**（决策 D16）。新设备握手成功后，Agent 给旧连接发 `peer_replaced` 再断开。所有 seq、outbox、ack 都针对当前这一个对端。
+- **同一时间只有一个活跃对端**（决策 D16）。新设备握手成功后，Agent 直接丢弃旧连接的密钥。**不发 `peer_replaced` 帧**：relay 对每个用户只保留一条手机连接，新手机认证时 relay 已经用关闭码 `4000` 断开旧手机；此时用旧密钥加密的帧只会被转发给新手机，导致它计数器校验失败、断开刚建立的连接（开发时发现，见 10.4）。旧手机通过 relay 的 `4000` 关闭码得知被替换。所有 seq、outbox、ack 都针对当前这一个对端。
 - **agentEpoch**：Agent 数据库首次创建时生成的 128 位随机数。数据库重置或换了一台 Mac，epoch 就会变，seq 从 1 重新开始。
 
 **Agent → App**：
@@ -486,7 +486,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | `resume_done` | `headSeq, epoch, reset` | 2.0 | |
 | `pong` | `t` | 2.0 | |
 | `received` | `cid` | 2.0 | |
-| `peer_replaced` | — | 2.0 | 随后断开连接 |
+| ~~`peer_replaced`~~ | — | — | **取消**，改为 relay 关闭码 `4000`（见 5.3） |
 | `turn_start` | `sid, turnId, cids[]` | 2.0 | |
 | `assistant_delta` | `sid, turnId, blockNo, text` | 2.0 | 临时事件 |
 | `assistant_block` | `sid, turnId, blockNo, text, final` | 2.0 | |
@@ -694,7 +694,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | HS-12 | 帧计数器重复（同一连接内重放） | 接收方断开 | 自动 |
 | HS-13 | 把一个连接的帧放到另一个连接里（connId 不同） | 解密失败 | 自动 |
 | HS-14 | 把 A2M 方向的帧反射回发送方 | 方向标记不匹配，解密失败 | 自动 |
-| HS-15 | 第二台已配对手机握手 | 旧手机收到 `peer_replaced` 后被断开 | 自动 |
+| HS-15 | 第二台已配对手机握手 | 旧手机被 relay 以 `4000` 关闭；Agent 换用新连接，不向任何一方发 `peer_replaced` | 自动 |
 | HS-16 | 心跳 60 秒超时 | 两端都断开 | 自动 |
 | HS-17 | relay 白名单 | 6 个新类型能被转发，未知类型被丢弃 | 自动 |
 
@@ -989,6 +989,13 @@ F1 握手没有身份认证、F2 主目录下的敏感文件暴露、F3 API key 
 | V5 | `disallowedTools` 的路径规则是否区分大小写 | v2.0 初期，用假 SDK 无法验证，需要阅读 Claude Code 文档或源码说明；不调用模型 |
 | V6 | `maxBudgetUsd` 是否包含 resume 前的费用 | v2.0 初期，查阅文档或类型注释；已采用保守算法 |
 
+### 10.4 开发中发现的设计修正
+
+| # | 发现 | 处理 |
+|---|---|---|
+| DV-1 | relay 每个用户只保留一条手机连接，`peer_replaced` 帧会被转发给新手机并破坏新连接 | 取消 `peer_replaced`，旧手机以 relay 关闭码 `4000` 判断被替换（5.3、11.1） |
+| DV-2 | App 进入 CONNECTED 才开始心跳，重放超过 60 秒时 Agent 会误判心跳超时 | Agent 的心跳计时只在 PEER_READY 生效（3.5） |
+
 ## 第十一部分：状态机
 
 ### 11.0 约定
@@ -1021,8 +1028,8 @@ stateDiagram-v2
     RESUMING --> CONNECTED: resume_done
     RESUMING --> BACKOFF: 15s 内没有任何进展 / WS 断开 / 帧错误
     CONNECTED --> BACKOFF: WS 断开 / 心跳 60s 超时 / 帧错误
-    CONNECTED --> UNPAIRED: 收到 peer_replaced 并且用户选择重新配对
-    CONNECTED --> BACKOFF: 收到 peer_replaced
+    CONNECTED --> UNPAIRED: 被替换（relay 关闭码 4000）并且用户选择重新配对
+    CONNECTED --> BACKOFF: 被替换（relay 关闭码 4000）
     WAITING_DESKTOP --> BACKOFF: WS 断开
     BACKOFF --> CONNECTING: 退避结束 / 网络恢复
     AUTH_FAILED --> DISCONNECTED: 用户修改账号密码
@@ -1049,7 +1056,8 @@ stateDiagram-v2
 
 - 只有 CONNECTED 状态下才发送业务消息，其他状态下进入发件箱。
 - **未经认证的错误不会让 App 进入终止状态**（防 DoS，见 3.4）。只有经过签名的 `hello_reject` 才会进入 UNPAIRED 或 VERSION_MISMATCH。
-- 收到 `peer_replaced`（另一台手机连上了）：进入 BACKOFF，并显示"已在另一台设备上连接"。之后的重连会把那台设备踢下线，所以连续收到 3 次 `peer_replaced` 后停止自动重连，转入 DISCONNECTED 并提示。
+- WS 被 relay 以关闭码 `4000` 关闭（另一台手机连上了）：进入 BACKOFF，并显示"已在另一台设备上连接"。之后的重连会把那台设备踢下线，所以连续 3 次被替换后停止自动重连，转入 DISCONNECTED 并提示。
+- 非 HANDSHAKING 状态下收到的 `hello_ack` / `hello_reject` 一律忽略（可能是 relay 重放旧 hello 引出的，见 HS-05）。
 
 ### 11.2 Agent 对端连接
 
@@ -1068,7 +1076,7 @@ stateDiagram-v2
     PEER_RESUMING --> PEER_READY: 收到 resume，重放完成并已发出 resume_done
     PEER_RESUMING --> PEER_OFFLINE: 15s 内没有收到 resume / 帧错误
     PEER_READY --> PEER_OFFLINE: 心跳 60s 超时 / 帧错误 / 被 unpair
-    PEER_READY --> PEER_READY: 收到新的 hello → 并行握手，成功后才替换（对旧连接发 peer_replaced）
+    PEER_READY --> PEER_READY: 收到新的 hello → 并行握手，成功后才替换（不发 peer_replaced，见 5.3）
     PEER_OFFLINE --> RELAY_BACKOFF: relay 断开
     PEER_HANDSHAKING --> RELAY_BACKOFF: relay 断开
     PEER_RESUMING --> RELAY_BACKOFF: relay 断开
@@ -1358,8 +1366,8 @@ stateDiagram-v2
 | SM-11 | App 连接 | 签名有效的 hello_reject(unpaired) | UNPAIRED | 2.0 | 自动 |
 | SM-12 | App 连接 | 在 CONNECTED 和 BACKOFF 状态下分别退出登录 | DISCONNECTED，心跳和前台服务都停止 | 2.0 | 自动 |
 | SM-13 | App 连接 | PAIRING 60 秒超时 | UNPAIRED | 2.0 | 自动 |
-| SM-14 | App 连接 | 连续 3 次收到 peer_replaced | 停止自动重连，进入 DISCONNECTED 并提示 | 2.0 | 自动 |
-| SM-15 | Agent 对端 | PEER_READY 时收到新的 hello | 并行握手；成功后旧连接收到 peer_replaced；失败则旧连接不受影响 | 2.0 | 自动 |
+| SM-14 | App 连接 | 连续 3 次被替换（关闭码 4000） | 停止自动重连，进入 DISCONNECTED 并提示 | 2.0 | 自动 |
+| SM-15 | Agent 对端 | PEER_READY 时收到新的 hello | 并行握手；成功后换用新连接（不发 peer_replaced）；失败则旧连接不受影响 | 2.0 | 自动 |
 | SM-16 | Agent 对端 | 手机离线期间 Claude 继续执行 | 任务完成，事件进入 outbox，重连后重放 | 2.0 | 自动 |
 | SM-17 | Agent 对端 | relay 断开 | RELAY_BACKOFF，退避上限 60 秒；重连后等待手机握手 | 2.0 | 自动 |
 | SM-18 | Agent 对端 | 用错误密码登录 relay | RELAY_BACKOFF | 2.0 | 自动 |
