@@ -90,19 +90,37 @@ val T: Tokens @Composable get() = LocalTokens.current
 
 val Mono = FontFamily.Monospace
 
+/**
+ * 字号阶梯（为中文调过）：中文不用负字距，正文行高约 1.6 倍；字重只用 Regular / Medium / SemiBold 三档。
+ *  display 28 · headline 24/20 · title 17/15.5/14 · body 15.5/14/12.5 · label 15/12.5/11.5
+ */
 private fun typography(t: Tokens) = Typography(
-    headlineLarge = TextStyle(fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp, color = t.text),
-    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, color = t.text),
-    titleLarge = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = t.text),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, color = t.text),
+    displaySmall = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.SemiBold, color = t.text),
+    headlineMedium = TextStyle(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, color = t.text),
+    headlineSmall = TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, color = t.text),
+    titleLarge = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, color = t.text),
+    titleMedium = TextStyle(fontSize = 15.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, color = t.text),
     titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, color = t.text),
-    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 25.sp, color = t.text),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp, color = t.text),
-    bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 18.sp, color = t.muted),
+    bodyLarge = TextStyle(fontSize = 15.5.sp, lineHeight = 25.sp, color = t.text),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 22.sp, color = t.text),
+    bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 19.sp, color = t.muted),
     labelLarge = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, color = t.muted),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, color = t.faint, letterSpacing = 0.2.sp),
+    labelMedium = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, color = t.muted),
+    labelSmall = TextStyle(fontSize = 11.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, color = t.faint),
 )
+
+/** 间距阶梯：所有页面只用这几个值 */
+object Gap {
+    val xs = 4.dp
+    val s = 8.dp
+    val m = 12.dp
+    val l = 16.dp
+    val xl = 20.dp
+    val xxl = 24.dp
+    val xxxl = 32.dp
+    /** 页面左右边距 */
+    val page = 20.dp
+}
 
 @Composable
 fun V2Theme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {

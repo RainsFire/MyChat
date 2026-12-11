@@ -45,8 +45,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -66,18 +64,45 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import org.json.JSONObject
 
 // ---------------- 品牌 ----------------
 
 @Composable
-fun BrandMark(size: Dp = 56.dp) {
+fun BrandMark(size: Dp = 52.dp) {
     Box(
         Modifier.size(size).clip(RoundedCornerShape(size * 0.3f))
             .background(Brush.linearGradient(listOf(T.accent, Color(0xFFE8956F)))),
         contentAlignment = Alignment.Center,
     ) {
-        Text("✦", color = Color.White, fontSize = (size.value * 0.48f).sp, fontWeight = FontWeight.Bold)
+        Text("✦", color = Color.White, fontSize = (size.value * 0.46f).sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -96,7 +121,7 @@ fun toneColor(t: Tone) = when (t) {
 
 /** 小圆点；Busy / Warn 时呼吸 */
 @Composable
-fun StatusDot(tone: Tone, size: Dp = 8.dp) {
+fun StatusDot(tone: Tone, size: Dp = 7.dp) {
     val pulse = tone == Tone.Busy || tone == Tone.Warn
     val a by rememberInfiniteTransition(label = "dot").animateFloat(
         initialValue = 1f, targetValue = if (pulse) 0.35f else 1f,
@@ -105,16 +130,18 @@ fun StatusDot(tone: Tone, size: Dp = 8.dp) {
     Box(Modifier.size(size).alpha(a).clip(CircleShape).background(toneColor(tone)))
 }
 
+/** 胶囊标签：状态、费用、模式 / 模型选择 */
 @Composable
-fun Pill(text: String, tone: Tone? = null, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null) {
+fun Pill(text: String, tone: Tone? = null, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null, warn: Boolean = false) {
     Row(
-        modifier.clip(CircleShape).background(T.surfaceAlt).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+        modifier.height(28.dp).clip(CircleShape).background(if (warn) T.warningSoft else T.surfaceAlt)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(start = if (tone != null) 9.dp else 11.dp, end = if (trailing != null) 7.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (tone != null) StatusDot(tone, 7.dp)
-        Text(text, style = MaterialTheme.typography.labelMedium, color = T.text, maxLines = 1)
+        if (tone != null) StatusDot(tone, 6.dp)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = if (warn) T.warning else T.text, maxLines = 1)
         trailing?.invoke()
     }
 }
@@ -123,11 +150,11 @@ fun Pill(text: String, tone: Tone? = null, modifier: Modifier = Modifier, onClic
 @Composable
 fun TypingDots() {
     val tr = rememberInfiniteTransition(label = "typing")
-    Row(Modifier.padding(vertical = 10.dp, horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    Row(Modifier.padding(vertical = 12.dp, horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         repeat(3) { i ->
             val s by tr.animateFloat(
-                initialValue = 0.6f, targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(500, delayMillis = i * 160, easing = LinearEasing), RepeatMode.Reverse), label = "d$i",
+                initialValue = 0.55f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(480, delayMillis = i * 160, easing = LinearEasing), RepeatMode.Reverse), label = "d$i",
             )
             Box(Modifier.size(7.dp).scale(s).alpha(s).clip(CircleShape).background(T.accent))
         }
@@ -144,7 +171,7 @@ fun ConnectionBanner(visible: Boolean, text: String, tone: Tone) {
             else -> T.surfaceAlt
         }
         Row(
-            Modifier.fillMaxWidth().background(bg).padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().background(bg).padding(horizontal = Gap.page, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (tone == Tone.Busy || tone == Tone.Warn) {
@@ -158,85 +185,162 @@ fun ConnectionBanner(visible: Boolean, text: String, tone: Tone) {
     }
 }
 
+/** 统一顶栏：返回 + 标题 / 副标题 + 右侧操作，高 56 */
+@Composable
+fun TopBar(title: String, onBack: (() -> Unit)? = null, subtitle: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(start = if (onBack != null) 4.dp else Gap.page, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = T.text) }
+        Column(Modifier.weight(1f).padding(start = if (onBack != null) 2.dp else 0.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            subtitle?.invoke()
+        }
+        actions()
+    }
+}
+
+/** 提示条：错误 / 警告 */
+@Composable
+fun Notice(text: String, modifier: Modifier = Modifier, tone: Tone = Tone.Error) {
+    val (fg, bg) = when (tone) {
+        Tone.Warn -> T.warning to T.warningSoft
+        else -> T.danger to T.dangerSoft
+    }
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bg).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(if (tone == Tone.Warn) Icons.Rounded.Warning else Icons.Rounded.ErrorOutline, null, tint = fg, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.bodySmall.copy(color = fg))
+    }
+}
+
 // ---------------- 按钮与输入 ----------------
 
+/** 主按钮：高 50；compact 用于卡片内，高 42 */
 @Composable
-fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, loading: Boolean = false, icon: ImageVector? = null, danger: Boolean = false) {
+fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, loading: Boolean = false, icon: ImageVector? = null, danger: Boolean = false, compact: Boolean = false) {
     Button(
-        onClick, modifier.height(52.dp), enabled = enabled && !loading, shape = RoundedCornerShape(16.dp),
+        onClick, modifier.height(if (compact) 42.dp else 50.dp), enabled = enabled && !loading, shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (danger) T.danger else T.accent, contentColor = T.onAccent,
             disabledContainerColor = T.surfaceAlt, disabledContentColor = T.faint,
         ),
         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
     ) {
         if (loading) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = T.faint)
         } else {
-            if (icon != null) { Icon(icon, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)) }
-            Text(text, style = MaterialTheme.typography.labelLarge)
+            if (icon != null) { Icon(icon, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
+            Text(text, style = if (compact) MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.labelLarge, maxLines = 1)
         }
     }
 }
 
 @Composable
-fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null, danger: Boolean = false) {
+fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null, danger: Boolean = false, compact: Boolean = false) {
     OutlinedButton(
-        onClick, modifier.height(52.dp), enabled = enabled, shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (danger) T.danger.copy(alpha = 0.5f) else T.outline),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = if (danger) T.danger else T.text),
+        onClick, modifier.height(if (compact) 42.dp else 50.dp), enabled = enabled, shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
+        border = BorderStroke(1.dp, if (danger) T.danger.copy(alpha = 0.4f) else T.outline),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = T.surface, contentColor = if (danger) T.danger else T.text),
+        contentPadding = PaddingValues(horizontal = 16.dp),
     ) {
-        if (icon != null) { Icon(icon, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)) }
-        Text(text, style = MaterialTheme.typography.labelLarge)
+        if (icon != null) { Icon(icon, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
+        Text(text, style = if (compact) MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
 
+/**
+ * 输入框：标签在框外上方（不用浮动标签，中文更清爽），聚焦时描边变强调色；密码可切换显示。
+ * label 为 null 时只显示占位文字。
+ */
 @Composable
 fun AppTextField(
-    value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier,
-    singleLine: Boolean = true, password: Boolean = false, mono: Boolean = false, minLines: Int = 1,
+    value: String, onChange: (String) -> Unit, label: String?, modifier: Modifier = Modifier,
+    placeholder: String? = null, singleLine: Boolean = true, password: Boolean = false, mono: Boolean = false, minLines: Int = 1,
+    keyboardType: KeyboardType = KeyboardType.Text, imeAction: ImeAction = ImeAction.Default, onIme: (() -> Unit)? = null,
 ) {
-    OutlinedTextField(
-        value, onChange, modifier.fillMaxWidth(), label = { Text(label) }, singleLine = singleLine, minLines = minLines,
-        visualTransformation = if (password) androidx.compose.ui.text.input.PasswordVisualTransformation() else VisualTransformation.None,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = if (mono) Mono else null, fontSize = if (mono) 13.sp else 16.sp),
-        shape = RoundedCornerShape(14.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = T.accent, unfocusedBorderColor = T.outline, focusedLabelColor = T.accent,
-            unfocusedContainerColor = T.surface, focusedContainerColor = T.surface, cursorColor = T.accent,
-        ),
-    )
+    val src = remember { MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    var reveal by remember { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth()) {
+        if (label != null) {
+            Text(label, style = MaterialTheme.typography.labelMedium.copy(color = if (focused) T.accent else T.muted), modifier = Modifier.padding(start = 2.dp, bottom = 6.dp))
+        }
+        val style = MaterialTheme.typography.bodyLarge.copy(color = T.text, fontFamily = if (mono) Mono else null, fontSize = if (mono) 13.sp else 15.5.sp, lineHeight = if (mono) 19.sp else 22.sp)
+        BasicTextField(
+            value, onChange, Modifier.fillMaxWidth(), textStyle = style, singleLine = singleLine, minLines = minLines, maxLines = if (singleLine) 1 else 8,
+            visualTransformation = if (password && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboardType, imeAction = imeAction),
+            keyboardActions = if (onIme != null) KeyboardActions(onAny = { onIme() }) else KeyboardActions.Default, // 不覆盖时「下一项」会自动跳到下个输入框
+            cursorBrush = SolidColor(T.accent), interactionSource = src,
+            decorationBox = { inner ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(RoundedCornerShape(14.dp)).background(T.surface)
+                        .border(if (focused) 1.5.dp else 1.dp, if (focused) T.accent else T.outline, RoundedCornerShape(14.dp))
+                        .padding(start = 14.dp, end = if (password) 4.dp else 14.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (value.isEmpty() && placeholder != null) Text(placeholder, style = style.copy(color = T.faint))
+                        inner()
+                    }
+                    if (password) {
+                        Icon(
+                            if (reveal) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (reveal) "隐藏密码" else "显示密码", tint = T.faint,
+                            modifier = Modifier.clip(CircleShape).clickable { reveal = !reveal }.padding(8.dp).size(18.dp),
+                        )
+                    }
+                }
+            },
+        )
+    }
 }
 
 // ---------------- 容器 ----------------
 
 @Composable
-fun SectionCard(modifier: Modifier = Modifier, border: Color? = null, padding: PaddingValues = PaddingValues(16.dp), spacing: Dp = 10.dp, content: @Composable ColumnScope.() -> Unit) {
+fun SectionCard(modifier: Modifier = Modifier, border: Color? = null, padding: PaddingValues = PaddingValues(16.dp), spacing: Dp = 12.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surface)
-            .border(1.dp, border ?: T.outline, RoundedCornerShape(20.dp)).padding(padding),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)
+            .border(1.dp, border ?: T.outline, RoundedCornerShape(18.dp)).padding(padding),
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )
 }
 
+/** 分组标题：卡片上方的小字 */
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
-    Text(text.uppercase(), style = MaterialTheme.typography.labelSmall, modifier = modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp))
+    Text(text, style = MaterialTheme.typography.labelMedium, modifier = modifier.padding(start = 6.dp, top = Gap.l, bottom = Gap.s))
 }
 
+/** 卡片内分隔线，从文字起点开始 */
 @Composable
-fun ListRow(title: String, subtitle: String? = null, leading: (@Composable () -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null, onClick: (() -> Unit)? = null) {
+fun InsetDivider(start: Dp = 66.dp) = HorizontalDivider(color = T.outline, thickness = 1.dp, modifier = Modifier.padding(start = start))
+
+@Composable
+fun ListRow(
+    title: String, subtitle: String? = null, leading: (@Composable () -> Unit)? = null, trailing: (@Composable RowScope.() -> Unit)? = null,
+    onClick: (() -> Unit)? = null, monoSubtitle: Boolean = false, titleColor: Color? = null,
+) {
     Row(
-        Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 16.dp, vertical = 14.dp),
+        Modifier.fillMaxWidth().heightIn(min = 60.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) { leading(); Spacer(Modifier.width(14.dp)) }
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium.copy(color = titleColor ?: T.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(
+                subtitle, style = if (monoSubtitle) MaterialTheme.typography.bodySmall.copy(fontFamily = Mono, fontSize = 12.sp) else MaterialTheme.typography.bodySmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
-        trailing?.invoke(this)
+        if (trailing != null) { Spacer(Modifier.width(Gap.s)); trailing(this) }
     }
 }
 
@@ -255,17 +359,38 @@ fun CodeBlock(text: String, modifier: Modifier = Modifier, highlightInvisible: B
     SelectionContainer {
         Box(
             modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (danger) T.dangerSoft else T.code)
-                .border(1.dp, if (danger) T.danger.copy(alpha = 0.25f) else T.outline, RoundedCornerShape(12.dp))
+                .border(1.dp, if (danger) T.danger.copy(alpha = 0.2f) else T.outline.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                 .heightIn(max = maxHeight).verticalScroll(rememberScrollState()),
         ) {
             Text(
                 buildAnnotatedString {
                     segs.forEach { s -> if (s.invisible) withStyle(SpanStyle(color = Color.White, background = hl, fontWeight = FontWeight.Bold)) { append(s.text) } else append(s.text) }
                 },
-                fontFamily = Mono, fontSize = 12.5.sp, lineHeight = 18.sp, color = T.text,
-                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
+                fontFamily = Mono, fontSize = 12.5.sp, lineHeight = 19.sp, color = T.text,
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
             )
         }
+    }
+}
+
+/** 单行命令：等宽、横向滚动、点右侧复制 */
+@Composable
+fun CommandLine(text: String, modifier: Modifier = Modifier) {
+    val clip = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1500); copied = false } }
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(T.code).padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text, fontFamily = Mono, fontSize = 12.5.sp, color = T.text, maxLines = 1, softWrap = false,
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(vertical = 9.dp),
+        )
+        Icon(
+            if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy, "复制", tint = if (copied) T.success else T.faint,
+            modifier = Modifier.clickable { clip.setText(AnnotatedString(text)); copied = true }.padding(10.dp).size(16.dp),
+        )
     }
 }
 
