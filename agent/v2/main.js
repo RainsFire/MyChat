@@ -8,12 +8,15 @@
  *   node agent/v2/main.js unpair <设备>    按设备名或 deviceId 解除配对（手机丢失时用）
  *   node agent/v2/main.js rotate-identity 更换 Mac 身份密钥，所有设备需要重新配对
  *   node agent/v2/main.js status          查看连接状态
+ *   node agent/v2/main.js set-api-key     从标准输入读取 Anthropic API key，存入钥匙串
  *
  * 环境变量：
  *   MYCHAT_RELAY_URL / MYCHAT_USER / MYCHAT_PASS   relay 地址和账号
  *   MYCHAT_ENV          production（默认）或 sit；sit 的数据放在 ~/.mychat/sit，钥匙串条目前缀 mychat-sit
  *   MYCHAT_DATA_DIR     覆盖数据目录（测试用）
  *   MYCHAT_KEYSTORE=file  密钥存在数据目录的文件里而不是钥匙串（仅测试用）
+ *   MYCHAT_FAKE_SDK=1   使用假 SDK，不调用 API、不读取 API key（9.1）
+ *   MYCHAT_DAY_LIMIT_USD  当日费用上限，默认 5（D8）
  */
 
 const os = require('os');
@@ -22,8 +25,21 @@ const readline = require('readline');
 const WebSocket = require('ws');
 
 const { AgentDaemon } = require('./daemon');
+const { attachBusiness } = require('./business');
+const { loadSdk, isFakeMode } = require('./sdk');
 const { MacKeychain, FileKeyStore } = require('./keystore');
 const { controlRequest } = require('./control');
+
+const API_KEY_NAME = 'anthropic-api-key';
+
+function readStdin() {
+  return new Promise((resolve) => {
+    let data = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (d) => { data += d; });
+    process.stdin.on('end', () => resolve(data.trim()));
+  });
+}
 
 function config() {
   const env = process.env.MYCHAT_ENV || 'production';
@@ -64,7 +80,26 @@ async function runDaemon(cfg) {
   };
   log.info(`[AGENT] MyChat v2 Agent 启动（环境 ${cfg.env}，数据目录 ${cfg.dataDir}）`);
   if (!cfg.password) log.warn('[AGENT] 没有设置 MYCHAT_PASS');
-  const daemon = new AgentDaemon({ ...cfg, log, createSocket: (url) => new WebSocket(url) });
+  const fake = isFakeMode();
+  const sdk = await loadSdk();
+  log.info(`[AGENT] ${fake ? '假 SDK 模式（零费用）' : 'Claude Agent SDK'}`);
+  let apiKey = null;
+  if (!fake) {
+    const raw = cfg.keystore.get(API_KEY_NAME);
+    apiKey = raw ? raw.toString('utf8') : process.env.ANTHROPIC_API_KEY || null;
+    if (!apiKey) throw new Error('没有 API key：先运行 `node v2/main.js set-api-key`');
+    log.info(`[AGENT] API key …${apiKey.slice(-4)}`); // 只记录末 4 位（3.9）
+  }
+  const daemon = new AgentDaemon({
+    ...cfg, log, createSocket: (url) => new WebSocket(url),
+    setup: (d) => {
+      attachBusiness(d, {
+        sdk,
+        getApiKey: () => (fake ? null : apiKey), // 假 SDK 模式拒绝读取 API key（9.1）
+        dayLimitUsd: Number(process.env.MYCHAT_DAY_LIMIT_USD) || undefined,
+      });
+    },
+  });
   await daemon.start();
   const shutdown = () => {
     log.info('[AGENT] 退出');
@@ -141,6 +176,15 @@ async function main() {
       const a = await ask('更换 Mac 身份后，所有设备都需要重新配对。继续？(y/N) ');
       if (a.toLowerCase() !== 'y') return undefined;
       return simple(cfg, { cmd: 'rotate-identity' }, (ev) => console.log(`新的 Mac 指纹：${ev.fingerprint}`));
+    }
+    case 'set-api-key': {
+      // 从标准输入读取，不出现在命令行参数里（ps 看不到）
+      if (process.stdin.isTTY) console.log('粘贴 API key 后按回车，再按 Ctrl-D：');
+      const key = await readStdin();
+      if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) throw new Error('格式不像 Anthropic API key');
+      cfg.keystore.set(API_KEY_NAME, Buffer.from(key, 'utf8'));
+      console.log(`已保存（…${key.slice(-4)}）。重启 Agent 后生效。`);
+      return undefined;
     }
     case 'status':
       return simple(cfg, { cmd: 'status' }, (ev) => {

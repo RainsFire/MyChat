@@ -51,6 +51,7 @@ class AgentDaemon {
    * @param {string} [opts.sockPath]
    * @param {object} [opts.clock]
    * @param {object} [opts.log]
+   * @param {(daemon: AgentDaemon) => Promise<void>|void} [opts.setup] 连上 relay 之前注册业务处理器
    */
   constructor(opts) {
     this.opts = opts;
@@ -130,6 +131,8 @@ class AgentDaemon {
     });
 
     this.registerHandler('unpair', () => this._unpairFromApp());
+    // 业务层（会话、审批、费用）在连上 relay 之前注册，避免早到的消息没有处理器
+    if (this.opts.setup) await this.opts.setup(this);
     this.relay.start();
   }
 

@@ -1,0 +1,592 @@
+/**
+ * v2 会话与单轮执行测试（设计文档 4.1~4.6，状态机 11.4 / 11.5）
+ * 全部使用假 SDK（零费用）。
+ */
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { openDb } = require('../v2/db');
+const { ApprovalBroker } = require('../v2/approvals');
+const { CostGuard } = require('../v2/cost');
+const { SessionManager, SessionState, IDLE_CLOSE_MS } = require('../v2/sessions');
+const { FakeClock } = require('../v2/clock');
+const { createFakeSdk } = require('./fake-sdk');
+
+if (process.env.ANTHROPIC_API_KEY) {
+  console.error('测试环境不允许设置 ANTHROPIC_API_KEY（9.1 / SEC-13）');
+  process.exit(1);
+}
+
+let passed = 0;
+let failed = 0;
+const results = [];
+
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    results.push(`  ✓ ${name}`);
+  } catch (e) {
+    failed++;
+    results.push(`  ✗ ${name}: ${e.stack.split('\n').slice(0, 3).join(' | ')}`);
+  }
+}
+
+const quiet = { info() {}, warn() {}, error() {} };
+const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-home-')));
+const PROJ = path.join(HOME, 'proj');
+fs.mkdirSync(PROJ);
+
+function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), limitUsd = 5, sdk, pathGuard, settings, maxActive } = {}) {
+  const events = [];
+  const logs = [];
+  const log = { info() {}, warn: (m) => logs.push(m), error: (m) => logs.push(m) };
+  const channel = { emit: (e) => events.push({ ...e }) };
+  let mgr;
+  const broker = new ApprovalBroker({ db, channel, clock, log: quiet, onPendingChange: (sid, n) => mgr && mgr.onPendingChange(sid, n) });
+  const cost = new CostGuard({ db, clock, limitUsd });
+  sdk = sdk || createFakeSdk(sdkCfg);
+  mgr = new SessionManager({ db, channel, broker, sdk, cost, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive });
+  const h = mgr.handlers();
+  let n = 0;
+  const ctx = {
+    db, clock, events, logs, broker, cost, sdk, mgr, h,
+    cid: () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+    of: (type) => events.filter((e) => e.type === type),
+    last: (type) => events.filter((e) => e.type === type).pop(),
+    async until(pred, what = 'condition', ms = 3000) {
+      const t0 = Date.now();
+      while (!pred()) {
+        if (Date.now() - t0 > ms) throw new Error(`等待超时: ${what}`);
+        await new Promise((r) => setImmediate(r));
+      }
+    },
+    async create(extra = {}) {
+      const cid = ctx.cid();
+      h.session_create({ cid, cwd: PROJ, ...extra });
+      const created = events.find((e) => e.type === 'session_created' && e.cid === cid);
+      if (!created) throw new Error(JSON.stringify(ctx.last('error')));
+      return created.sid;
+    },
+    send(sid, text, extra = {}) {
+      const cid = ctx.cid();
+      h.user_message({ cid, sid, text, ...extra });
+      return cid;
+    },
+    async turn(sid, text, extra) {
+      const cid = ctx.send(sid, text, extra);
+      await ctx.until(() => events.some((e) => e.type === 'turn_complete' && e.cids.includes(cid)), `turn_complete(${text})`);
+      return events.find((e) => e.type === 'turn_complete' && e.cids.includes(cid));
+    },
+    lastQuery: () => sdk.queries[sdk.queries.length - 1],
+  };
+  return ctx;
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+async function run() {
+  console.log('\n=== v2 会话与单轮执行测试（假 SDK）===\n');
+
+  await test('SM-26 / SS-01 / SS-02 CLOSED → STARTING → IDLE → RUNNING → IDLE，每次变化都推送 status；选项正确', async () => {
+    const t = setup();
+    const sid = await t.create({ model: 'claude-sonnet-5-5' });
+    const done = await t.turn(sid, '你好');
+    assert.strictEqual(done.outcome, 'completed');
+    const states = t.of('status').filter((s) => s.sid === sid).map((s) => s.state).filter((s, i, a) => s !== a[i - 1]);
+    assert.deepStrictEqual(states, ['CLOSED', 'STARTING', 'IDLE', 'RUNNING', 'IDLE']);
+    const opt = t.lastQuery()._fake.options;
+    assert.strictEqual(opt.cwd, PROJ);
+    assert.strictEqual(opt.model, 'claude-sonnet-5-5');
+    assert.strictEqual(opt.permissionMode, 'default'); // MD-08
+    assert.deepStrictEqual(opt.settings, { useAutoModeDuringPlan: false }); // MD-09
+    assert.strictEqual(opt.allowDangerouslySkipPermissions, true);
+    assert.strictEqual(opt.includePartialMessages, true);
+    assert.deepStrictEqual(opt.settingSources, [], '未实现 SettingsTrust 前不加载任何设置文件');
+    assert.deepStrictEqual(opt.additionalDirectories, [path.join(HOME, '.mychat-files', 'uploads', sid)]);
+    assert.strictEqual(opt.resume, undefined);
+    // 文本：turn_start → delta… → block(final) → turn_complete
+    const ts = t.last('turn_start');
+    assert.deepStrictEqual(ts.cids, done.cids);
+    const text = t.of('assistant_delta').map((d) => d.text).join('');
+    assert.strictEqual(text, '收到：你好');
+    assert.strictEqual(t.last('assistant_block').text, '收到：你好');
+  });
+
+  await test('SEC-15 env：保留其余环境变量，加上清洗与关闭自动记忆；假 SDK 模式不注入 API key', async () => {
+    const t = setup();
+    const sid = await t.create();
+    await t.turn(sid, 'x');
+    const env = t.lastQuery()._fake.options.env;
+    assert.strictEqual(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, '1');
+    assert.strictEqual(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
+    assert.strictEqual(env.PATH, process.env.PATH);
+    assert.ok(!('ANTHROPIC_API_KEY' in env));
+  });
+
+  await test('SEC-16 accountInfo().apiKeySource 不是 API key：拒绝启动，FAILED，写日志', async () => {
+    const t = setup({ sdkCfg: { apiKeySource: 'claude.ai' } });
+    const sid = await t.create();
+    const done = await t.turn(sid, 'x');
+    assert.strictEqual(done.outcome, 'rejected');
+    assert.strictEqual(t.mgr.stateOf(sid), SessionState.FAILED);
+    assert.ok(t.logs.some((l) => l.includes('claude.ai')));
+  });
+
+  await test('SEC-10 / SEC-19 / PM-04 disallowedTools 来自 PathGuard，sandbox 按会话开启，allowedTools 来自已保存的规则', async () => {
+    const t = setup({ pathGuard: { disallowedTools: () => ['Read(//Users/x/.ssh/**)', 'Edit(//Users/x/.ssh/**)'] } });
+    t.db.prepare('INSERT INTO allow_rules (cwd, rule, created_at) VALUES (?, ?, 0)').run(PROJ, 'Bash(npm test *)');
+    const sid = await t.create({ sandbox: true });
+    await t.turn(sid, 'x');
+    const opt = t.lastQuery()._fake.options;
+    assert.deepStrictEqual(opt.disallowedTools, ['Read(//Users/x/.ssh/**)', 'Edit(//Users/x/.ssh/**)']);
+    assert.deepStrictEqual(opt.sandbox, { enabled: true });
+    assert.deepStrictEqual(opt.allowedTools, ['Bash(npm test *)']);
+  });
+
+  await test('RL-15 / SM-41 一轮包含多次工具调用：blockNo 整轮递增；只有工具没有文字也能完成', async () => {
+    const t = setup({
+      sdkCfg: {
+        scripts: {
+          multi: [{ text: '先看看' }, { tool: 'Read', input: { file_path: '/a' } }, { text: '再看' }, { tool: 'Read', input: {} }, { think: '嗯' }, { text: '好了' }],
+          tools: [{ tool: 'Read', input: {} }],
+        },
+        defaultScript: 'multi',
+      },
+    });
+    const sid = await t.create();
+    await t.turn(sid, 'go');
+    const blocks = t.of('assistant_block').map((b) => [b.blockNo, b.text]);
+    assert.deepStrictEqual(blocks, [[1, '先看看'], [2, '再看'], [3, '好了']]);
+    assert.strictEqual(t.of('tool_start').length, 2);
+    assert.strictEqual(t.of('tool_result').length, 2);
+    t.sdk.setDefaultScript('tools');
+    t.mgr.rt.get(sid).query._fake.script = 'tools';
+    const done = await t.turn(sid, 'only tools');
+    assert.strictEqual(done.outcome, 'completed');
+  });
+
+  await test('IN-01 / IN-02 回复中中断：outcome=interrupted；之后在同一会话继续', async () => {
+    const t = setup({ sdkCfg: { scripts: { g: [{ text: 'a' }, { gate: 'g1' }, { text: 'b' }] }, defaultScript: 'g' } });
+    const sid = await t.create();
+    const cid = t.send(sid, '1');
+    await t.until(() => t.of('assistant_delta').length > 0, 'delta');
+    t.h.interrupt({ cid: t.cid(), sid });
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'turn_complete');
+    assert.strictEqual(t.last('turn_complete').outcome, 'interrupted');
+    assert.ok(t.lastQuery()._fake.calls.some((c) => c.interrupt));
+    t.sdk.release('g1');
+    const sdkSid = t.db.prepare('SELECT sdk_session_id FROM sessions').get().sdk_session_id;
+    const done = await t.turn(sid, '2');
+    assert.strictEqual(done.outcome, 'completed');
+    assert.strictEqual(t.db.prepare('SELECT sdk_session_id FROM sessions').get().sdk_session_id, sdkSid);
+    assert.strictEqual(t.sdk.queries.length, 1, '没有重启 query');
+  });
+
+  await test('IN-03 空闲时中断：无副作用', async () => {
+    const t = setup();
+    const sid = await t.create();
+    await t.turn(sid, 'x');
+    t.h.interrupt({ cid: t.cid(), sid });
+    await tick();
+    assert.ok(!t.lastQuery()._fake.calls.some((c) => c.interrupt));
+    assert.strictEqual(t.mgr.stateOf(sid), 'IDLE');
+  });
+
+  await test('IN-04 回复中再发一条：排队，本轮结束后才送入 SDK，各自对应一轮', async () => {
+    const t = setup({ sdkCfg: { scripts: { g: (text) => (text === '1' ? [{ text: 'a' }, { gate: 'g2' }] : [{ text: `r${text}` }]) }, defaultScript: 'g' } });
+    const sid = await t.create();
+    const c1 = t.send(sid, '1');
+    await t.until(() => t.of('assistant_delta').length > 0, 'delta');
+    const c2 = t.send(sid, '2');
+    await tick();
+    assert.strictEqual(t.of('turn_start').length, 1);
+    assert.strictEqual(t.last('status').queued, 1);
+    t.sdk.release('g2');
+    await t.until(() => t.of('turn_complete').length === 2, '两轮完成');
+    const [a, b] = t.of('turn_complete');
+    assert.deepStrictEqual([a.cids, b.cids], [[c1], [c2]]);
+    assert.ok(t.of('turn_start')[1].seqAfter === undefined);
+  });
+
+  await test('IN-07 / IN-08 撤回排队消息：cancelled 且没有 turn_start；interrupt(clearQueue) 全部撤回', async () => {
+    const t = setup({ sdkCfg: { scripts: { g: [{ text: 'a' }, { gate: 'g3' }] }, defaultScript: 'g' } });
+    const sid = await t.create();
+    t.send(sid, '1');
+    await t.until(() => t.of('assistant_delta').length > 0, 'delta');
+    const c2 = t.send(sid, '2');
+    const c3 = t.send(sid, '3');
+    const c4 = t.send(sid, '4');
+    t.h.cancel_message({ cid: t.cid(), sid, targetCid: c2 });
+    const tc = t.last('turn_complete');
+    assert.deepStrictEqual([tc.outcome, tc.cids, tc.costUsd, tc.turnId], ['cancelled', [c2], 0, null]);
+    t.h.interrupt({ cid: t.cid(), sid, clearQueue: true });
+    await t.until(() => t.of('turn_complete').filter((e) => e.outcome === 'interrupted').length === 1, 'interrupted');
+    const cancelled = t.of('turn_complete').filter((e) => e.outcome === 'cancelled').flatMap((e) => e.cids);
+    assert.deepStrictEqual(cancelled.sort(), [c2, c3, c4].sort());
+    assert.strictEqual(t.of('turn_start').length, 1);
+    // 不在队列里的消息不能撤回
+    t.h.cancel_message({ cid: t.cid(), sid, targetCid: c2 });
+    assert.strictEqual(t.last('error').code, 'invalid_request');
+  });
+
+  await test('IN-05 / IN-09 刚送入、还没有输出就中断，再发送：interrupted 之后新消息正常执行', async () => {
+    const t = setup({ sdkCfg: { scripts: { g: (text) => (text === '1' ? [{ gate: 'never' }] : [{ text: 'ok' }]) }, defaultScript: 'g' } });
+    const sid = await t.create();
+    const c1 = t.send(sid, '1');
+    await t.until(() => t.of('turn_start').length === 1, 'turn_start');
+    t.h.interrupt({ cid: t.cid(), sid });
+    const c2 = t.send(sid, '2');
+    await t.until(() => t.of('turn_complete').length === 2, 'two turns');
+    const out = Object.fromEntries(t.of('turn_complete').map((e) => [e.cids[0], e.outcome]));
+    assert.deepStrictEqual(out, { [c1]: 'interrupted', [c2]: 'completed' });
+  });
+
+  await test('PM-10 / SM-37 等待审批时：status 显示 AWAITING_USER；中断后审批取消、outcome=interrupted', async () => {
+    const t = setup({ sdkCfg: { scripts: { b: [{ tool: 'Bash', input: { command: 'ls' } }, { text: 'done' }] }, defaultScript: 'b' } });
+    const sid = await t.create();
+    const cid = t.send(sid, 'go');
+    await t.until(() => t.of('permission_request').length === 1, 'permission_request');
+    const st = t.last('status');
+    assert.strictEqual(st.turnState, 'AWAITING_USER');
+    assert.strictEqual(st.pendingApprovals, 1);
+    t.h.interrupt({ cid: t.cid(), sid });
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'turn_complete');
+    assert.strictEqual(t.last('turn_complete').outcome, 'interrupted');
+    assert.strictEqual(t.last('request_cancelled').reason, 'interrupted');
+  });
+
+  await test('审批允许后继续执行：tool_result 正常，轮次完成', async () => {
+    const t = setup({ sdkCfg: { scripts: { b: [{ tool: 'Bash', input: { command: 'ls' }, result: 'a.txt' }, { text: 'done' }] }, defaultScript: 'b' } });
+    const sid = await t.create();
+    const cid = t.send(sid, 'go');
+    await t.until(() => t.of('permission_request').length === 1, 'permission_request');
+    const req = t.last('permission_request');
+    t.h.permission_response({ cid: t.cid(), reqId: req.reqId, inputHash: req.inputHash, decision: 'allow' });
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'turn_complete');
+    assert.strictEqual(t.last('tool_result').summary, 'a.txt');
+    assert.strictEqual(t.last('turn_complete').outcome, 'completed');
+  });
+
+  await test('MD-01 / MD-03 / MD-04 / MD-10 模式与模型：执行中立即生效；CLOSED 时写入索引下次生效', async () => {
+    const t = setup({ sdkCfg: { scripts: { g: [{ text: 'a' }, { gate: 'g4' }] }, defaultScript: 'g' } });
+    const sid = await t.create();
+    t.h.set_mode({ cid: t.cid(), sid, mode: 'plan' }); // CLOSED
+    t.h.set_model({ cid: t.cid(), sid, model: 'claude-haiku-5-5' });
+    t.send(sid, '1');
+    await t.until(() => t.of('assistant_delta').length > 0, 'delta');
+    const opt = t.lastQuery()._fake.options;
+    assert.strictEqual(opt.permissionMode, 'plan');
+    assert.strictEqual(opt.model, 'claude-haiku-5-5');
+    for (const mode of ['acceptEdits', 'default', 'bypassPermissions']) t.h.set_mode({ cid: t.cid(), sid, mode });
+    t.h.set_model({ cid: t.cid(), sid, model: 'claude-opus-5-5' });
+    await tick();
+    const calls = t.lastQuery()._fake.calls;
+    assert.deepStrictEqual(calls.filter((c) => c.setPermissionMode).map((c) => c.setPermissionMode), ['acceptEdits', 'default', 'bypassPermissions']);
+    assert.deepStrictEqual(calls.filter((c) => c.setModel).map((c) => c.setModel), ['claude-opus-5-5']);
+    assert.strictEqual(t.mgr.stateOf(sid), 'RUNNING', '当前回复不中断');
+    t.h.set_mode({ cid: t.cid(), sid, mode: 'yolo' });
+    assert.strictEqual(t.last('error').code, 'invalid_request');
+    t.sdk.release('g4');
+  });
+
+  await test('MD-07 有 2 个挂起审批时切到 bypass（approvePending）：都用原始 input 批准，然后切换模式', async () => {
+    const t = setup({ sdkCfg: { scripts: { b: [{ tool: 'Bash', input: { command: 'one' } }, { tool: 'Write', input: { file_path: '/x' } }] }, defaultScript: 'b' } });
+    const sid = await t.create();
+    const cid = t.send(sid, 'go');
+    await t.until(() => t.of('permission_request').length === 1, 'req1');
+    t.h.set_mode({ cid: t.cid(), sid, mode: 'bypassPermissions', approvePending: true });
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'done');
+    const calls = t.lastQuery()._fake.calls;
+    const approved = calls.find((c) => c.canUseTool === 'Bash');
+    assert.strictEqual(approved.decision.behavior, 'allow');
+    assert.strictEqual(approved.decision.updatedInput.command, 'one');
+    assert.ok(calls.some((c) => c.setPermissionMode === 'bypassPermissions'));
+    assert.strictEqual(t.db.prepare("SELECT state FROM approvals").get().state, 'ALLOWED');
+    assert.strictEqual(t.of('permission_request').length, 1, '切换后第二个工具不再需要审批');
+  });
+
+  await test('MD-05 模型列表来自 supportedModels()，默认 claude-opus-5-5', async () => {
+    const t = setup();
+    const sid = await t.create();
+    await t.turn(sid, 'x');
+    t.h.model_list({ cid: 'm1' });
+    await t.until(() => t.last('model_list_result'), 'model_list_result');
+    const r = t.last('model_list_result');
+    assert.strictEqual(r.default, 'claude-opus-5-5');
+    assert.deepStrictEqual(r.models.map((m) => m.value), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+  });
+
+  await test('CO-01 每轮累计 +0.40 跑 3 轮：每轮记 0.40，会话合计 1.20', async () => {
+    const t = setup({ sdkCfg: { scripts: { c: [{ text: 'x' }, { cost: 0.4 }] }, defaultScript: 'c' } });
+    const sid = await t.create();
+    const costs = [];
+    for (let i = 0; i < 3; i++) costs.push((await t.turn(sid, `${i}`)).costUsd);
+    assert.deepStrictEqual(costs.map((c) => c.toFixed(2)), ['0.40', '0.40', '0.40']);
+    assert.strictEqual(t.db.prepare('SELECT cost_usd FROM sessions').get().cost_usd.toFixed(2), '1.20');
+    assert.strictEqual(t.cost.dayCost().toFixed(2), '1.20');
+    assert.strictEqual(t.last('turn_complete').dayCostUsd.toFixed(2), '1.20');
+  });
+
+  await test('CO-02 / CO-05 / SS-11 空闲 30 分钟关闭后 resume：本轮只记新增部分；maxBudgetUsd = 当日剩余 + 初始值', async () => {
+    const t = setup({ sdkCfg: { scripts: { c: [{ text: 'x' }, { cost: 0.4 }] }, defaultScript: 'c' } });
+    const sid = await t.create();
+    await t.turn(sid, '1');
+    await t.turn(sid, '2');
+    assert.strictEqual(t.lastQuery()._fake.options.maxBudgetUsd, 5);
+    t.clock.advance(IDLE_CLOSE_MS);
+    assert.strictEqual(t.mgr.stateOf(sid), 'CLOSED');
+    const done = await t.turn(sid, '3');
+    assert.strictEqual(t.sdk.queries.length, 2);
+    const opt = t.lastQuery()._fake.options;
+    assert.ok(opt.resume, '用 resume 重新打开');
+    assert.strictEqual(opt.maxBudgetUsd.toFixed(2), (5 - 0.8 + 0.8).toFixed(2));
+    assert.strictEqual(done.costUsd.toFixed(2), '0.40');
+    assert.strictEqual(t.cost.dayCost().toFixed(2), '1.20');
+  });
+
+  await test('CO-03 / D15 当日达到上限：新消息 rejected(daily_budget_exceeded)，排队中的也被拒绝', async () => {
+    const t = setup({ limitUsd: 1, sdkCfg: { scripts: { c: (x) => (x === 'big' ? [{ text: 'x' }, { gate: 'g5' }, { cost: 1.0 }] : [{ text: 'y' }]) }, defaultScript: 'c' } });
+    const sid = await t.create();
+    const c1 = t.send(sid, 'big');
+    await t.until(() => t.of('assistant_delta').length > 0, 'delta');
+    const c2 = t.send(sid, 'queued');
+    t.sdk.release('g5');
+    await t.until(() => t.of('turn_complete').length === 2, 'two outcomes');
+    const out = Object.fromEntries(t.of('turn_complete').map((e) => [e.cids[0], [e.outcome, e.reason]]));
+    assert.deepStrictEqual(out[c1], ['completed', undefined]);
+    assert.deepStrictEqual(out[c2], ['rejected', 'daily_budget_exceeded']);
+    t.send(sid, 'new');
+    assert.strictEqual(t.last('turn_complete').outcome, 'rejected');
+    assert.strictEqual(t.last('error').code, 'daily_budget_exceeded');
+  });
+
+  await test('CO-04 SDK 以 error_max_budget_usd 结束：outcome=budget_exceeded，下一轮被拒绝', async () => {
+    const t = setup({ limitUsd: 5, sdkCfg: { scripts: { c: [{ text: 'x' }, { cost: 0.5 }] }, defaultScript: 'c' } });
+    t.cost.add(4.9);
+    const sid = await t.create();
+    const done = await t.turn(sid, 'x');
+    assert.strictEqual(done.outcome, 'budget_exceeded');
+    const next = await t.turn(sid, 'y');
+    assert.strictEqual(next.outcome, 'rejected');
+  });
+
+  await test('CO-06 临时提高上限：当天可以继续', async () => {
+    const t = setup({ limitUsd: 1 });
+    t.cost.add(1);
+    const sid = await t.create();
+    assert.strictEqual((await t.turn(sid, 'x')).outcome, 'rejected');
+    t.h.budget_override({ cid: 'b1', newLimitUsd: 3 });
+    assert.strictEqual(t.last('budget_updated').dayLimitUsd, 3);
+    assert.strictEqual((await t.turn(sid, 'y')).outcome, 'completed');
+  });
+
+  await test('CO-07 / CO-08 跨天：当日累计清零，IDLE 会话的 query 被重建；跨天的一轮计入结束那天', async () => {
+    const clock = new FakeClock(new Date(2026, 11, 11, 23, 50).getTime());
+    const t = setup({ clock, sdkCfg: { scripts: { c: (x) => (x === 'slow' ? [{ text: 'a' }, { gate: 'g6' }, { cost: 0.3 }] : [{ text: 'b' }, { cost: 0.1 }]) }, defaultScript: 'c' } });
+    const sid = await t.create();
+    await t.turn(sid, 'fast');
+    assert.strictEqual(t.cost.dayCost().toFixed(2), '0.10');
+    const cid = t.send(sid, 'slow');
+    await t.until(() => t.of('turn_start').length === 2, 'slow start');
+    clock.advance(20 * 60 * 1000); // 过了午夜
+    t.sdk.release('g6');
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'slow done');
+    assert.strictEqual(t.cost.dayCost().toFixed(2), '0.30', '整轮计入第二天');
+    assert.strictEqual(t.sdk.queries.length, 1, '执行中跨天不重建');
+    await t.turn(sid, 'fast2');
+    assert.strictEqual(t.sdk.queries.length, 2, '跨天后第一次空闲时发消息：重建 query 刷新预算');
+  });
+
+  await test('CO-07 跨天后 IDLE 会话：下一条消息前重建 query，maxBudgetUsd 刷新', async () => {
+    const clock = new FakeClock(new Date(2026, 11, 11, 23, 0).getTime());
+    const t = setup({ clock, sdkCfg: { scripts: { c: [{ text: 'b' }, { cost: 1 }] }, defaultScript: 'c' } });
+    const sid = await t.create();
+    await t.turn(sid, '1');
+    assert.strictEqual(t.lastQuery()._fake.options.maxBudgetUsd, 5);
+    clock.advance(2 * 3600 * 1000 - IDLE_CLOSE_MS + 1000);
+    t.mgr.rt.get(sid).idleTimer && clock.clearTimeout(t.mgr.rt.get(sid).idleTimer); // 避免空闲回收干扰
+    await t.turn(sid, '2');
+    assert.strictEqual(t.sdk.queries.length, 2);
+    assert.strictEqual(t.lastQuery()._fake.options.maxBudgetUsd.toFixed(2), (5 + 1).toFixed(2));
+  });
+
+  await test('CO-09 崩溃结果全为 0：本轮记 0，写警告，下次不出现负数', async () => {
+    const t = setup({ sdkCfg: { scripts: { c: (x) => (x === 'z' ? [{ zeroResult: true }] : [{ text: 'a' }, { cost: 0.2 }]) }, defaultScript: 'c' } });
+    const sid = await t.create();
+    await t.turn(sid, '1');
+    const z = await t.turn(sid, 'z');
+    assert.strictEqual(z.costUsd, 0);
+    assert.ok(t.logs.some((l) => l.includes('费用为 0')));
+    const n = await t.turn(sid, '2');
+    assert.strictEqual(n.costUsd.toFixed(2), '0.20');
+  });
+
+  await test('SM-27 启动失败：CRASHED、崩溃计数 +1；连续失败到 3 次进入 FAILED（SS-04）', async () => {
+    const t = setup({ sdkCfg: { failInit: true } });
+    const sid = await t.create();
+    const done = await t.turn(sid, 'x');
+    assert.strictEqual(done.outcome, 'rejected');
+    assert.strictEqual(done.reason, 'session_failed');
+    assert.strictEqual(t.db.prepare('SELECT crash_count FROM sessions').get().crash_count, 3);
+    assert.strictEqual(t.mgr.stateOf(sid), 'FAILED');
+    assert.ok(t.of('status').some((s) => s.state === 'CRASHED'));
+    const again = await t.turn(sid, 'y');
+    assert.deepStrictEqual([again.outcome, t.last('error').code], ['rejected', 'session_failed']);
+  });
+
+  await test('SM-28 / SS-03 IDLE 时进程退出：CRASHED；下一条消息自动 resume', async () => {
+    const t = setup();
+    const sid = await t.create();
+    await t.turn(sid, '1');
+    const sdkSid = t.db.prepare('SELECT sdk_session_id FROM sessions').get().sdk_session_id;
+    t.lastQuery()._kill();
+    await t.until(() => t.mgr.stateOf(sid) === 'CRASHED', 'CRASHED');
+    const done = await t.turn(sid, '2');
+    assert.strictEqual(done.outcome, 'completed');
+    assert.strictEqual(t.lastQuery()._fake.options.resume, sdkSid);
+  });
+
+  await test('SM-38 / SS-03 执行中崩溃：本轮 session_crashed，挂起审批取消', async () => {
+    const t = setup({ sdkCfg: { scripts: { c: (x) => (x === 'crash' ? [{ text: 'a' }, { crash: 'boom' }] : [{ text: 'ok' }]) }, defaultScript: 'c' } });
+    const sid = await t.create();
+    const done = await t.turn(sid, 'crash');
+    assert.strictEqual(done.outcome, 'session_crashed');
+    assert.strictEqual(t.mgr.stateOf(sid), 'CRASHED');
+    assert.strictEqual(t.last('assistant_block').final, true, '未写完的块补发最终版本');
+    assert.strictEqual((await t.turn(sid, 'again')).outcome, 'completed');
+  });
+
+  await test('SM-29 崩溃 2 次后成功一轮，计数清零；之后再崩溃 3 次才 FAILED', async () => {
+    const t = setup({ sdkCfg: { scripts: { c: (x) => (x.startsWith('crash') ? [{ crash: 'x' }] : [{ text: 'ok' }]) }, defaultScript: 'c' } });
+    const sid = await t.create();
+    const count = () => t.db.prepare('SELECT crash_count FROM sessions').get().crash_count;
+    await t.turn(sid, 'crash1');
+    await t.turn(sid, 'crash2');
+    assert.strictEqual(count(), 2);
+    await t.turn(sid, 'ok');
+    assert.strictEqual(count(), 0);
+    await t.turn(sid, 'crash3');
+    await t.turn(sid, 'crash4');
+    assert.strictEqual(t.mgr.stateOf(sid), 'CRASHED');
+    await t.turn(sid, 'crash5');
+    assert.strictEqual(t.mgr.stateOf(sid), 'FAILED');
+  });
+
+  await test('SM-39 / SS-05 Agent 重启：进行中的一轮补发 agent_restarted；排队消息从 SQLite 恢复并送入', async () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-s-')), 'a.db');
+    const sdk = createFakeSdk({ scripts: { g: (x) => (x === '1' ? [{ text: 'a' }, { gate: 'never2' }] : [{ text: `r${x}` }]) }, defaultScript: 'g' });
+    const t1 = setup({ db: openDb(file), sdk });
+    const sid = await t1.create();
+    const c1 = t1.send(sid, '1');
+    await t1.until(() => t1.of('assistant_delta').length > 0, 'delta');
+    const c2 = t1.send(sid, '2');
+    for (const r of t1.mgr.rt.values()) r.query = null; // "进程退出"：旧管理器不再处理任何 SDK 输出
+    t1.db.close();
+
+    const t2 = setup({ db: openDb(file), sdk });
+    t2.mgr.recover();
+    const restarted = t2.last('turn_complete');
+    assert.deepStrictEqual([restarted.outcome, restarted.cids], ['agent_restarted', [c1]]);
+    await t2.until(() => t2.of('turn_complete').some((e) => e.cids.includes(c2)), 'queued message runs');
+    assert.strictEqual(t2.of('turn_complete').find((e) => e.cids.includes(c2)).outcome, 'completed');
+  });
+
+  await test('SM-32 没有进行中的一轮时收到 result：写警告，状态不变', async () => {
+    const t = setup();
+    const sid = await t.create();
+    await t.turn(sid, 'x');
+    t.mgr._onSdkMessage(t.mgr.rt.get(sid), { type: 'result', subtype: 'success', total_cost_usd: 9 });
+    assert.ok(t.logs.some((l) => l.includes('忽略')));
+    assert.strictEqual(t.mgr.stateOf(sid), 'IDLE');
+  });
+
+  await test('IM-01 / IM-02 图片：text 块 + 按顺序的 image 块；超过 5 张、错误格式被拒绝', async () => {
+    const t = setup();
+    const sid = await t.create();
+    const img = (n) => ({ kind: 'image', mime: n % 2 ? 'image/png' : 'image/jpeg', data: Buffer.from(`img${n}`).toString('base64') });
+    await t.turn(sid, '看图', { attachments: [1, 2, 3, 4, 5].map(img) });
+    const sent = t.sdk.sessions.values().next().value.messages[0].message.content;
+    assert.strictEqual(sent[0].type, 'text');
+    assert.deepStrictEqual(sent.slice(1).map((b) => [b.source.media_type, Buffer.from(b.source.data, 'base64').toString()]),
+      [1, 2, 3, 4, 5].map((n) => [n % 2 ? 'image/png' : 'image/jpeg', `img${n}`]));
+    t.send(sid, 'x', { attachments: [1, 2, 3, 4, 5, 6].map(img) });
+    assert.strictEqual(t.last('error').code, 'invalid_request');
+    t.send(sid, 'x', { attachments: [{ kind: 'image', mime: 'image/gif', data: 'AA==' }] });
+    assert.strictEqual(t.last('error').code, 'invalid_request');
+  });
+
+  await test('SS-12 / IM-07 session_open：从新到旧分页 50 条；图片只返回引用', async () => {
+    const t = setup();
+    const sid = await t.create();
+    await t.turn(sid, '带图', { attachments: [{ kind: 'image', mime: 'image/png', data: 'AAAA' }] });
+    for (let i = 0; i < 30; i++) await t.turn(sid, `m${i}`);
+    t.h.session_open({ cid: 'o1', sid, limit: 50 });
+    await t.until(() => t.last('session_history'), 'history');
+    const h1 = t.last('session_history');
+    assert.strictEqual(h1.messages.length, 50);
+    assert.strictEqual(h1.hasMore, true);
+    assert.strictEqual(h1.messages[49].blocks[0].text, '收到：m29');
+    t.h.session_open({ cid: 'o2', sid, limit: 50, before: h1.messages[0].uuid });
+    await t.until(() => t.of('session_history').length === 2, 'page 2');
+    const h2 = t.last('session_history');
+    assert.strictEqual(h2.hasMore, false);
+    assert.strictEqual(h2.messages.length, 12);
+    const imgBlock = h2.messages[0].blocks.find((b) => b.type === 'image');
+    assert.ok(imgBlock.ref && !('data' in imgBlock));
+  });
+
+  await test('session_create 校验 cwd：不存在 → path_not_found；主目录之外 → path_denied；无效 sid → invalid_request', async () => {
+    const t = setup();
+    t.h.session_create({ cid: 'a', cwd: path.join(HOME, 'nope') });
+    assert.strictEqual(t.last('error').code, 'path_not_found');
+    t.h.session_create({ cid: 'b', cwd: '/etc' });
+    assert.strictEqual(t.last('error').code, 'path_denied');
+    t.h.user_message({ cid: 'c', sid: '../../etc', text: 'x' });
+    assert.strictEqual(t.last('error').code, 'invalid_request');
+    t.h.user_message({ cid: 'd', sid: '00000000-0000-4000-8000-000000000000', text: 'x' });
+    assert.strictEqual(t.last('error').code, 'session_not_found');
+    t.h.session_list({ cid: 'l' });
+    assert.deepStrictEqual(t.last('session_list_result').sessions, []);
+  });
+
+  await test('SS-08 / SS-09 并发上限：有 IDLE 会话时关闭最久未活跃的；都在执行时 rejected(too_many_active)', async () => {
+    const t = setup({ maxActive: 2, sdkCfg: { scripts: { g: (x) => (x.startsWith('hold') ? [{ text: 'a' }, { gate: x }] : [{ text: 'ok' }]) }, defaultScript: 'g' } });
+    const s1 = await t.create();
+    const s2 = await t.create();
+    const s3 = await t.create();
+    await t.turn(s1, 'a');
+    await t.turn(s2, 'b');
+    await t.turn(s3, 'c'); // s1 最久未活跃，被关闭
+    assert.strictEqual(t.mgr.stateOf(s1), 'CLOSED');
+    t.send(s2, 'hold2');
+    t.send(s3, 'hold3');
+    await t.until(() => t.of('turn_start').length === 5, 'both running');
+    const done = await t.turn(s1, 'd');
+    assert.deepStrictEqual([done.outcome, done.reason], ['rejected', 'too_many_active']);
+    t.sdk.release('hold2');
+    t.sdk.release('hold3');
+  });
+
+  await test('SM-30 设置文件未确认：SETTINGS_PENDING，不启动；确认后进入 STARTING 并执行', async () => {
+    let pending = true;
+    const t = setup({ settings: { check: () => ({ pending, settingSources: ['project'] }) } });
+    const sid = await t.create();
+    const cid = t.send(sid, 'x');
+    await t.until(() => t.mgr.stateOf(sid) === 'SETTINGS_PENDING', 'SETTINGS_PENDING');
+    assert.strictEqual(t.sdk.queries.length, 0);
+    pending = false;
+    t.mgr.settingsResolved(sid);
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'runs');
+    assert.deepStrictEqual(t.lastQuery()._fake.options.settingSources, ['project']);
+  });
+
+  console.log(results.join('\n'));
+  console.log(`\n通过: ${passed}, 失败: ${failed}`);
+  process.exit(failed > 0 ? 1 : 0);
+}
+
+run();

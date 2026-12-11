@@ -22,6 +22,8 @@ const { buildRequest, verifyResult } = require('../../agent/v2/pairing');
 const { HandshakeInitiator } = require('../../agent/v2/handshake');
 const { FrameCipher } = require('../../agent/v2/frame-cipher');
 const { CryptoHelper } = require('../../agent/crypto');
+const { attachBusiness } = require('../../agent/v2/business');
+const { createFakeSdk } = require('../../agent/test/fake-sdk');
 
 const PORT = 19092;
 const URL = `ws://127.0.0.1:${PORT}`;
@@ -170,9 +172,17 @@ async function run() {
   const quiet = process.env.E2E_DEBUG
     ? { info: (...a) => console.log('   ', ...a), warn: (...a) => console.log('  !', ...a), error: (...a) => console.log('  ✗', ...a) }
     : { info() {}, warn() {}, error() {} };
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-e2e-home-')));
+  fs.mkdirSync(path.join(home, 'proj'));
+  const sdk = createFakeSdk({
+    scripts: {
+      perm: [{ text: '我先列一下目录。' }, { tool: 'Bash', input: { command: 'ls' }, result: 'README.md' }, { text: '有一个 README.md。' }, { cost: 0.02 }],
+    },
+  });
   const daemon = new AgentDaemon({
     dataDir, sockPath, keystore, relayUrl: URL, username: USER, password: PASS,
     createSocket: (u) => new WebSocket(u), log: quiet,
+    setup: (d) => attachBusiness(d, { sdk, getApiKey: () => null, home, filesDir: path.join(home, '.mychat-files') }),
   });
   await daemon.start();
   await waitFor(() => daemon.relay.state === 'RELAY_UP', 'Agent 登录 relay');
@@ -224,7 +234,7 @@ async function run() {
     });
 
     await test('业务消息经过 cid 去重：未实现的类型回 received + error(invalid_request)', async () => {
-      A.sendInner({ v: 2, type: 'session_list', cid: 'c-1' });
+      A.sendInner({ v: 2, type: 'file_offer', cid: 'c-1' }); // v2.1 才实现
       const err = await A.takeInner((m) => m.type === 'error', 'error');
       assert.strictEqual(err.code, 'invalid_request');
       assert.strictEqual(err.cid, 'c-1');
@@ -233,6 +243,42 @@ async function run() {
       assert.ok(rcv.seq > err.seq);
       A.sendInner({ v: 2, type: 'ack', upTo: rcv.seq });
       await waitFor(() => daemon.channel.outboxSeqs().length === 0, 'outbox 清空');
+    });
+
+    let sid;
+    await test('SS-01 端到端：创建会话 → 发消息 → 逐字回复 → turn_complete（假 SDK）', async () => {
+      A.sendInner({ v: 2, type: 'session_create', cid: 'c-create', cwd: path.join(home, 'proj') });
+      sid = (await A.takeInner((m) => m.type === 'session_created', 'session_created')).sid;
+      A.sendInner({ v: 2, type: 'user_message', cid: '11111111-1111-4111-8111-111111111111', sid, text: '你好' });
+      await A.takeInner((m) => m.type === 'turn_start', 'turn_start');
+      const done = await A.takeInner((m) => m.type === 'turn_complete', 'turn_complete');
+      assert.strictEqual(done.outcome, 'completed');
+      const text = A.seen.filter((m) => m.type === 'assistant_delta').map((m) => m.text).join('');
+      assert.strictEqual(text, '收到：你好');
+      assert.ok(A.seen.some((m) => m.type === 'received' && m.cid === '11111111-1111-4111-8111-111111111111'));
+      assert.ok(A.seen.some((m) => m.type === 'status' && m.state === 'RUNNING'));
+    });
+
+    await test('PM-01 端到端：Bash 审批推到手机，允许后继续执行', async () => {
+      A.sendInner({ v: 2, type: 'user_message', cid: '22222222-2222-4222-8222-222222222222', sid, text: '/script perm' });
+      await A.takeInner((m) => m.type === 'turn_complete', 'script switched');
+      A.sendInner({ v: 2, type: 'user_message', cid: '33333333-3333-4333-8333-333333333333', sid, text: '看看目录' });
+      const req = await A.takeInner((m) => m.type === 'permission_request', 'permission_request');
+      assert.deepStrictEqual(req.input, { command: 'ls' });
+      A.sendInner({ v: 2, type: 'permission_response', cid: 'c-perm', reqId: req.reqId, inputHash: req.inputHash, decision: 'allow' });
+      const done = await A.takeInner((m) => m.type === 'turn_complete', 'turn_complete');
+      assert.strictEqual(done.outcome, 'completed');
+      assert.strictEqual(done.costUsd.toFixed(2), '0.02');
+      assert.strictEqual(A.seen.filter((m) => m.type === 'tool_result').pop().summary, 'README.md');
+      const blocks = A.seen.filter((m) => m.type === 'assistant_block' && m.turnId === done.turnId).map((m) => [m.blockNo, m.text]);
+      assert.deepStrictEqual(blocks, [[1, '我先列一下目录。'], [2, '有一个 README.md。']]);
+    });
+
+    await test('settings_info：当日费用、上限', async () => {
+      A.sendInner({ v: 2, type: 'settings_info', cid: 'c-info' });
+      const info = await A.takeInner((m) => m.type === 'settings_info_result', 'settings_info_result');
+      assert.strictEqual(info.dayLimitUsd, 5);
+      assert.ok(info.dayCostUsd > 0.019);
     });
 
     await test('控制套接字 status / devices', async () => {

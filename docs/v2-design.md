@@ -997,6 +997,7 @@ F1 握手没有身份认证、F2 主目录下的敏感文件暴露、F3 API key 
 | DV-2 | App 进入 CONNECTED 才开始心跳，重放超过 60 秒时 Agent 会误判心跳超时 | Agent 的心跳计时只在 PEER_READY 生效（3.5） |
 | DV-3 | App 对 `assistant_block` 快照整块替换、对增量追加；重放时同时补发环形缓冲区里的增量和快照会重复文本 | 重放时未写完的块**只发快照**（排在该块最后一个增量的 seq 位置），不补发增量；增量环形缓冲区取消。seq 按 1,000 个一块预留写盘，避免每个增量写库（F5），重启后从预留上限继续 |
 | DV-4 | epoch 变化时只回 `resume_done{reset}`，outbox 中的挂起审批等事件会丢失 | 先发 `resume_done{reset: true}`，再把 outbox 全部作为新事件发出（RL-17） |
+| DV-5 | 会话管理先于 SettingsTrust 完成，中间阶段需要一个安全的默认值 | SettingsTrust 实现之前，`settingSources` 一律为 `[]`（不加载任何设置文件，hooks 和放行规则都不生效）；SettingsTrust 通过同一个钩子接入 |
 
 ## 第十一部分：状态机
 
