@@ -7,6 +7,7 @@ const os = require('os');
 const { ApprovalBroker } = require('./approvals');
 const { CostGuard } = require('./cost');
 const { SessionManager } = require('./sessions');
+const { PathGuard } = require('./pathguard');
 
 /**
  * @param {import('./daemon').AgentDaemon} daemon
@@ -16,11 +17,12 @@ const { SessionManager } = require('./sessions');
  * @param {number} [opts.dayLimitUsd]
  * @param {string} [opts.filesDir]
  * @param {string} [opts.home]
- * @param {object} [opts.pathGuard]
+ * @param {string[]} [opts.extraDeny] 自定义拒绝项（SEC-14）
  * @param {object} [opts.settings]
  */
 function attachBusiness(daemon, opts) {
   const { db, channel, clock, log } = daemon;
+  const pathGuard = new PathGuard({ home: opts.home, extraDeny: opts.extraDeny || [], log });
   let sessions;
   const broker = new ApprovalBroker({
     db, channel, clock, log,
@@ -33,7 +35,7 @@ function attachBusiness(daemon, opts) {
     getApiKey: opts.getApiKey,
     filesDir: opts.filesDir || path.join(os.homedir(), '.mychat-files'),
     home: opts.home,
-    pathGuard: opts.pathGuard,
+    pathGuard,
     settings: opts.settings,
   });
 
@@ -44,19 +46,27 @@ function attachBusiness(daemon, opts) {
       type: 'settings_info_result',
       cid: msg.cid,
       effectiveAllow: rows,
-      denyList: opts.pathGuard && opts.pathGuard.denyRoots ? opts.pathGuard.denyRoots() : [],
+      denyList: pathGuard.denyRoots(),
       dayCostUsd: cost.dayCost(),
       dayLimitUsd: cost.dayLimit(),
       alert: daemon.alert, // 连续握手失败告警（11.2），只附带一次
     });
     daemon.alert = null;
   });
+  daemon.registerHandler('dir_list', (msg) => {
+    try {
+      const r = pathGuard.listDir(typeof msg.path === 'string' && msg.path ? msg.path : '~');
+      channel.emit({ type: 'dir_list_result', cid: msg.cid, path: r.path, entries: r.entries });
+    } catch (e) {
+      channel.emit({ type: 'error', code: e.code || 'internal', message: e.message, cid: msg.cid, sid: null });
+    }
+  });
   // 解除配对：取消所有挂起审批（3.12）
   daemon.onUnpair(() => broker.cancel(null, 'session_closed'));
 
   broker.recoverOrphans();
   sessions.recover();
-  daemon.business = { broker, cost, sessions };
+  daemon.business = { broker, cost, sessions, pathGuard };
   return daemon.business;
 }
 

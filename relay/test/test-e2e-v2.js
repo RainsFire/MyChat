@@ -274,10 +274,22 @@ async function run() {
       assert.deepStrictEqual(blocks, [[1, '我先列一下目录。'], [2, '有一个 README.md。']]);
     });
 
+    await test('SEC-01 / SS-15 端到端 dir_list：拒绝项不显示，~/.ssh 返回 path_denied', async () => {
+      fs.mkdirSync(path.join(home, '.ssh'), { recursive: true });
+      A.sendInner({ v: 2, type: 'dir_list', cid: 'c-dir', path: '~' });
+      const r = await A.takeInner((m) => m.type === 'dir_list_result', 'dir_list_result');
+      assert.strictEqual(r.path, home);
+      assert.deepStrictEqual(r.entries.map((e) => e.name), ['proj']);
+      A.sendInner({ v: 2, type: 'dir_list', cid: 'c-dir2', path: '~/.ssh' });
+      const e = await A.takeInner((m) => m.type === 'error' && m.cid === 'c-dir2', 'error');
+      assert.strictEqual(e.code, 'path_denied');
+    });
+
     await test('settings_info：当日费用、上限', async () => {
       A.sendInner({ v: 2, type: 'settings_info', cid: 'c-info' });
       const info = await A.takeInner((m) => m.type === 'settings_info_result', 'settings_info_result');
       assert.strictEqual(info.dayLimitUsd, 5);
+      assert.ok(info.denyList.includes('~/.ssh'));
       assert.ok(info.dayCostUsd > 0.019);
     });
 
