@@ -45,6 +45,11 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
     val items: StateFlow<List<ChatItemEntity>> = currentSid.flatMapLatest { sid -> if (sid == null) flowOf(emptyList()) else dao.itemsFlow(sid) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** 从通知点进来要打开的会话 */
+    val openRequest = MutableStateFlow<String?>(null)
+
+    fun setViewing(sid: String?) = repo.setViewing(sid)
+
     /** 一次性提示（错误等） */
     val toast = MutableStateFlow<String?>(null)
 

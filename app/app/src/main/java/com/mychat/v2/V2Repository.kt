@@ -10,6 +10,8 @@ import com.mychat.v2.net.OutMsg
 import com.mychat.v2.net.Scheduler
 import com.mychat.v2.net.V2Connection
 import com.mychat.v2.net.WsFactory
+import com.mychat.v2.notify.NoopNotifier
+import com.mychat.v2.notify.Notifier
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +57,49 @@ class V2Repository(
         store.onCommitted = ::onCommitted
     }
 
+    // ---------------- 通知（NT-01 / NT-02） ----------------
+
+    @Volatile
+    var notifier: Notifier = NoopNotifier
+
+    /** App 界面是否在前台；前台时不弹通知（FT-19），由 ProcessLifecycleOwner 更新 */
+    @Volatile
+    var appVisible = false
+        private set
+
+    /** 正在看的会话：回到前台时清掉它的回复通知 */
+    @Volatile
+    private var viewingSid: String? = null
+
+    fun setVisible(visible: Boolean) {
+        appVisible = visible
+        if (visible) viewingSid?.let { notifier.cancelReply(it) }
+    }
+
+    fun setViewing(sid: String?) {
+        viewingSid = sid
+        if (appVisible && sid != null) notifier.cancelReply(sid)
+    }
+
+    private fun sessionTitle(sid: String?): String {
+        val s = sid?.let { store.db().dao().session(it) } ?: return "MyChat"
+        return s.title?.takeIf { it.isNotBlank() } ?: s.cwd?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "会话"
+    }
+
+    /** 在连接线程上调用（commit 之后） */
+    private fun notifyFor(e: JSONObject) {
+        val sid = e.optString("sid").takeIf { it.isNotEmpty() && it != "null" }
+        when (e.optString("type")) {
+            "turn_complete" -> if (!appVisible && sid != null && e.optString("outcome") == "completed") {
+                notifier.reply(sid, sessionTitle(sid), com.mychat.v2.notify.NotifyText.preview(store.db().dao().lastText(sid)?.text))
+            }
+            "permission_request", "question_request" -> if (!appVisible) {
+                store.db().dao().request(e.optString("reqId"))?.takeIf { it.state == "pending" }?.let { notifier.request(it, sessionTitle(it.sid)) }
+            }
+            "request_cancelled" -> notifier.cancelRequest(e.optString("reqId"))
+        }
+    }
+
     // ---------------- ConnectionListener ----------------
 
     override fun onState(state: ConnState, detail: String?) {
@@ -78,6 +123,11 @@ class V2Repository(
     override fun onOutbox(msg: OutMsg) {}
 
     private fun onCommitted(e: JSONObject) {
+        try {
+            notifyFor(e)
+        } catch (t: Exception) {
+            // 通知失败不能影响消息处理
+        }
         when (e.optString("type")) {
             "gap" -> e.optJSONArray("sids")?.let { a -> for (i in 0 until a.length()) openSession(a.getString(i)) }
             "session_list_result" -> if (e.optString("cid") in reloadCids) {
@@ -175,12 +225,27 @@ class V2Repository(
             .put("decision", decision).putOpt("suggestionIndex", suggestionIndex).putOpt("message", message)
         if (confirmBroad) msg.put("confirmBroad", true)
         sched.post { store.markAnswered(req.reqId, msg) }
+        notifier.cancelRequest(req.reqId)
         conn.send(JSONObject(msg.toString()).put("sid", req.sid ?: JSONObject.NULL))
+    }
+
+    /**
+     * 通知栏上的"允许 / 拒绝"：按 reqId 找回请求，只处理仍在等待的；
+     * 允许只在通知里能完整看清内容时才提供（[com.mychat.v2.notify.NotifyText.permission]），这里再校验一次。
+     */
+    fun answerFromNotification(reqId: String, allow: Boolean, onDone: (Boolean) -> Unit = {}) = sched.post {
+        val req = store.db().dao().request(reqId)
+        val ok = req != null && req.state == "pending" && req.kind == "permission" && req.expiresAt > sched.now() &&
+            (!allow || com.mychat.v2.notify.NotifyText.permission(req.json).allowInNotification)
+        if (ok) answerPermission(req!!, if (allow) "allow" else "deny", message = if (allow) null else "用户在通知栏拒绝")
+        else notifier.cancelRequest(reqId)
+        onDone(ok)
     }
 
     fun answerQuestion(req: RequestEntity, answers: JSONObject, response: String? = null) {
         val msg = JSONObject().put("type", "question_response").put("reqId", req.reqId).put("answers", answers).putOpt("response", response)
         sched.post { store.markAnswered(req.reqId, msg) }
+        notifier.cancelRequest(req.reqId)
         conn.send(JSONObject(msg.toString()).put("sid", req.sid ?: JSONObject.NULL))
     }
 

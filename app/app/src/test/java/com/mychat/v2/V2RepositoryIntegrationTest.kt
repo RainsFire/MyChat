@@ -129,6 +129,58 @@ class V2RepositoryIntegrationTest {
         assertTrue(dao.sync()!!.lastSeq > 0)
     }
 
+    /** NT-01 / NT-02：后台时回复完成、审批都发通知；通知栏拒绝生效；前台时不发 */
+    @Test
+    fun notifications_background_reply_approval_denyFromNotification() = runBlocking {
+        val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+        repo.notifier = object : com.mychat.v2.notify.Notifier {
+            override fun reply(sid: String, title: String, preview: String) { log.add("reply:$title:$preview") }
+            override fun request(req: com.mychat.v2.data.RequestEntity, sessionTitle: String) { log.add("req:${req.reqId}") }
+            override fun cancelRequest(reqId: String) { log.add("cancel:$reqId") }
+            override fun cancelReply(sid: String) { log.add("cancelReply:$sid") }
+        }
+        pairAndConnect()
+        val sid = repo.createSession(File(h.home, "proj").path)
+        repo.request(JSONObject().put("type", "session_list")) // 与 App 一致：新建后刷新列表拿到 cwd
+
+        // 前台：不弹
+        repo.setVisible(true)
+        val c0 = repo.sendMessage(sid, "前台")
+        waitUntil("前台回复") { dao.itemByCid(c0)?.sendState == "DONE" }
+        Thread.sleep(100)
+        assertTrue(log.none { it.startsWith("reply:") })
+
+        // 后台：回复完成 → 通知，标题是目录名，预览是回复内容
+        repo.setVisible(false)
+        val c1 = repo.sendMessage(sid, "后台")
+        waitUntil("回复通知") { log.any { it.startsWith("reply:") } }
+        assertTrue(log.toString(), log.first { it.startsWith("reply:") }.let { it.startsWith("reply:proj:") && it.contains("收到：后台") })
+        assertEquals("DONE", dao.itemByCid(c1)?.sendState)
+
+        // 后台审批 → 通知 → 在通知栏拒绝 → 通知撤掉，请求已答复，回合结束
+        val sw = repo.sendMessage(sid, "/script perm")
+        waitUntil("切换剧本") { dao.itemByCid(sw)?.sendState == "DONE" }
+        val c2 = repo.sendMessage(sid, "列一下目录")
+        waitUntil("审批通知") { log.any { it.startsWith("req:") } }
+        val reqId = log.first { it.startsWith("req:") }.removePrefix("req:")
+        val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        repo.answerFromNotification(reqId, allow = false) { done.complete(it) }
+        assertTrue(done.await())
+        assertTrue(log.contains("cancel:$reqId"))
+        assertEquals("answered", dao.request(reqId)!!.state)
+        waitUntil("拒绝后回合结束") { dao.itemByCid(c2)?.sendState == "DONE" }
+
+        // 已答复的请求再点一次：不重复提交
+        val again = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        repo.answerFromNotification(reqId, allow = true) { again.complete(it) }
+        assertTrue(!again.await())
+
+        // 回到前台看这个会话：清掉它的回复通知
+        repo.setViewing(sid)
+        repo.setVisible(true)
+        assertTrue(log.contains("cancelReply:$sid"))
+    }
+
     private fun com.mychat.v2.data.V2Dao.pendingReviewsFlowSnapshot() =
         db.query("SELECT reviewId FROM settings_reviews WHERE state = 'pending'", null).use { c ->
             buildList { while (c.moveToNext()) add(review(c.getString(0))!!) }

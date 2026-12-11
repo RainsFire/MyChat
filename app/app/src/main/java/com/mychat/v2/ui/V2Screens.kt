@@ -2,7 +2,11 @@ package com.mychat.v2.ui
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -148,6 +152,32 @@ private fun V2Root(vm: V2ViewModel) {
         screen == "settings" -> "settings"
         screen == "chat" && sid != null -> "chat"
         else -> "sessions"
+    }
+
+    // 从通知点进来：直接打开那个会话
+    val openReq by vm.openRequest.collectAsState()
+    LaunchedEffect(openReq, route) {
+        val target = openReq ?: return@LaunchedEffect
+        if (route == "sessions" || route == "chat" || route == "settings") {
+            vm.openSession(target)
+            screen = "chat"
+            vm.openRequest.value = null
+        }
+    }
+    // 正在看的会话：回复完成时不再为它弹通知，回到前台时清掉它的通知
+    LaunchedEffect(route, sid) { vm.setViewing(if (route == "chat") sid else null) }
+
+    // Android 13+：进入会话列表后请求一次通知权限；拒绝也不影响其他功能（FT-27）
+    val ctx = LocalContext.current
+    var askedNotif by rememberSaveable { mutableStateOf(false) }
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(route) {
+        if (route == "sessions" && !askedNotif && Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotif = true
+            notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     AnimatedContent(route, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "route") { r ->
         when (r) {

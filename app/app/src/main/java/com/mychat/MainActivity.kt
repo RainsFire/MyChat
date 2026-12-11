@@ -1,5 +1,6 @@
 package com.mychat
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,6 +31,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) openFromNotification(intent)
         setContent {
             MyChatTheme {
                 Surface(
@@ -43,10 +45,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        // 回到前台：退避中立即重连
-        ViewModelProvider(this)[V2ViewModel::class.java].repo.onNetworkAvailable()
+    private val v2 get() = ViewModelProvider(this)[V2ViewModel::class.java]
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openFromNotification(intent)
+    }
+
+    /** 点通知进来：打开对应会话（NT-01） */
+    private fun openFromNotification(intent: Intent?) {
+        intent?.getStringExtra(com.mychat.v2.notify.AndroidNotifier.EXTRA_SID)?.let { v2.openRequest.value = it }
+        intent?.removeExtra(com.mychat.v2.notify.AndroidNotifier.EXTRA_SID)
     }
 }
 

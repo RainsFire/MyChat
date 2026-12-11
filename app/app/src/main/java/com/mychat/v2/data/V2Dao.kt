@@ -64,6 +64,10 @@ interface V2Dao {
     @Query("SELECT * FROM chat_items WHERE sid = :sid ORDER BY ord")
     fun items(sid: String): List<ChatItemEntity>
 
+    /** 最后一段助手文字（通知预览用） */
+    @Query("SELECT * FROM chat_items WHERE sid = :sid AND kind = 'text' ORDER BY ord DESC LIMIT 1")
+    fun lastText(sid: String): ChatItemEntity?
+
     @Query("SELECT MAX(ord) FROM chat_items WHERE sid = :sid")
     fun maxOrd(sid: String): Double?
 

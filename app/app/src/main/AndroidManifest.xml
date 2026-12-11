@@ -8,6 +8,7 @@
     <!-- 后台服务 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
 
     <!-- 通知 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -29,6 +30,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.MyChat"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -41,6 +43,25 @@
             android:name=".service.ChatService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
+
+        <!-- v2：后台连接、通知栏审批（设计文档 2.5 / 3.11） -->
+        <service
+            android:name=".v2.notify.V2Service"
+            android:foregroundServiceType="dataSync|remoteMessaging"
+            android:exported="false" />
+
+        <receiver
+            android:name=".v2.notify.V2ActionReceiver"
+            android:exported="false" />
+
+        <activity
+            android:name=".v2.notify.UnlockActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
     </application>
 
