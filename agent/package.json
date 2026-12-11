@@ -10,8 +10,10 @@
     "test:v2": "node test/test-fake-sdk.js && node test/test-v2-crypto.js && node test/test-v2-link.js && node test/test-v2-channel.js && node test/test-v2-approvals.js && node test/test-v2-sessions.js && node test/test-v2-pathguard.js && node test/test-v2-settings.js && node ../relay/test/test-e2e-v2.js"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.331",
     "bcrypt": "^6.0.0",
     "better-sqlite3": "^11.7.0",
+    "qrcode-terminal": "0.12.0",
     "ws": "^8.18.0"
   }
 }
