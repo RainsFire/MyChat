@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const { realClock } = require('./clock');
 const { dayKey } = require('./cost');
+const { ImageStore } = require('./images');
 
 const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -120,6 +121,7 @@ class SessionManager {
     this.log = opts.log || console;
     this.maxActive = opts.maxActive || MAX_ACTIVE;
     this.models = null;
+    this.images = opts.images || new ImageStore({ filesDir: this.filesDir, log: this.log });
 
     /** sid → 运行时状态 */
     this.rt = new Map();
@@ -284,6 +286,15 @@ class SessionManager {
     const r = this._rt(row.sid);
     if (r.state === S.FAILED) return this._rejectTurn(row.sid, [msg.cid], 'session_failed', '会话已失败，请新建会话', msg.cid);
     if (this.cost.exceeded()) return this._rejectTurn(row.sid, [msg.cid], 'daily_budget_exceeded', '已达到当日费用上限', msg.cid);
+    if (content.images.length > 0) {
+      try {
+        // 原图同步写入（与入队同一事务），缩略图异步生成（6.1）
+        this.images.save(row.sid, msg.cid, content.images).catch(() => {});
+      } catch (e) {
+        this._err(e.code || 'internal', e.message, msg);
+        return undefined;
+      }
+    }
     this.q.enqueue.run(msg.cid, row.sid, content.text, JSON.stringify(content.images), this.clock.now());
     this._status(r);
     this._schedulePump(row.sid);
@@ -424,7 +435,7 @@ class SessionManager {
     const send = (messages, hasMore) => this.channel.emit({ type: 'session_history', cid: msg.cid, sid: row.sid, messages, hasMore });
     if (!row.sdk_session_id) return send([], false);
     this.sdk.getSessionMessages(row.sdk_session_id, {}).then((all) => {
-      const items = all.map((m) => this._historyItem(m)).filter(Boolean);
+      const items = all.map((m) => this._historyItem(m, row.sid)).filter(Boolean);
       let end = items.length;
       if (msg.before) {
         const i = items.findIndex((x) => x.uuid === msg.before);
@@ -435,14 +446,18 @@ class SessionManager {
     }).catch((e) => this._err('internal', e.message, msg));
   }
 
-  _historyItem(m) {
+  _historyItem(m, sid) {
     if (m.type !== 'user' && m.type !== 'assistant') return null;
     const content = typeof m.message?.content === 'string' ? [{ type: 'text', text: m.message.content }] : m.message?.content || [];
     const blocks = [];
     let n = 0;
     for (const b of content) {
       if (b.type === 'text') blocks.push({ type: 'text', text: b.text });
-      else if (b.type === 'image') blocks.push({ type: 'image', ref: `${m.uuid}-${n++}` }); // 6.1：不返回 base64
+      else if (b.type === 'image') {
+        // 6.1：不返回原图 base64；缩略图很小，直接内联（DV-8），原图下载在 v2.1
+        const i = n++;
+        blocks.push({ type: 'image', ref: `${m.uuid}-${i}`, thumb: this.images.thumb(sid, m.uuid, i) });
+      }
       else if (b.type === 'tool_use') blocks.push({ type: 'tool_use', toolUseId: b.id, name: b.name, input: truncateInput(b.input) });
       else if (b.type === 'tool_result') blocks.push({ type: 'tool_result', toolUseId: b.tool_use_id, isError: Boolean(b.is_error), summary: truncate(toolResultText(b.content), TOOL_SUMMARY_MAX) });
     }

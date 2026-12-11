@@ -88,6 +88,24 @@ function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), 
 
 const tick = () => new Promise((r) => setImmediate(r));
 
+/** 生成 w×h 的 RGB PNG */
+function makePng(w, h) {
+  const zlib = require('zlib');
+  const row = Buffer.alloc(1 + w * 3);
+  for (let x = 0; x < w; x++) row.set([200, x % 256, 50], 1 + x * 3);
+  const raw = Buffer.concat(Array.from({ length: h }, () => row));
+  const table = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b) => { let r = 0xffffffff; for (const x of b) r = table[(r ^ x) & 255] ^ (r >>> 8); return (r ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
 async function run() {
   console.log('\n=== v2 会话与单轮执行测试（假 SDK）===\n');
 
@@ -537,6 +555,28 @@ async function run() {
     assert.strictEqual(h2.messages.length, 12);
     const imgBlock = h2.messages[0].blocks.find((b) => b.type === 'image');
     assert.ok(imgBlock.ref && !('data' in imgBlock));
+  });
+
+  await test('IM-07 / 6.1 原图保存（0600）、sips 生成 256px 缩略图；历史里内联缩略图；带图消息的 cid 必须是 UUID', async () => {
+    const t = setup();
+    const sid = await t.create();
+    const png = makePng(800, 600).toString('base64');
+    const cid = t.send(sid, '看图', { attachments: [{ kind: 'image', mime: 'image/png', data: png }] });
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'turn');
+    const dir = path.join(HOME, '.mychat-files', 'images', sid);
+    await t.until(() => fs.existsSync(path.join(dir, `${cid}-0.thumb.jpg`)), 'thumbnail', 10000);
+    assert.strictEqual(fs.readFileSync(path.join(dir, `${cid}-0.png`)).toString('base64'), png);
+    assert.strictEqual(fs.statSync(path.join(dir, `${cid}-0.png`)).mode & 0o777, 0o600);
+    assert.strictEqual(fs.statSync(dir).mode & 0o777, 0o700);
+    t.h.session_open({ cid: 'h', sid, limit: 50 });
+    await t.until(() => t.last('session_history'), 'history');
+    const img = t.last('session_history').messages[0].blocks.find((b) => b.type === 'image');
+    assert.strictEqual(img.ref, `${cid}-0`);
+    const thumb = Buffer.from(img.thumb, 'base64');
+    assert.ok(thumb.length > 100 && thumb.length < 40000, `thumb ${thumb.length} bytes`);
+    assert.deepStrictEqual([...thumb.subarray(0, 2)], [0xff, 0xd8], 'JPEG');
+    t.h.user_message({ cid: 'not-a-uuid/../x', sid, text: 'x', attachments: [{ kind: 'image', mime: 'image/png', data: png }] });
+    assert.strictEqual(t.last('error').code, 'invalid_request');
   });
 
   await test('session_create 校验 cwd：不存在 → path_not_found；主目录之外 → path_denied；无效 sid → invalid_request', async () => {

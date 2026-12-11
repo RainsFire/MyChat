@@ -1000,6 +1000,7 @@ F1 握手没有身份认证、F2 主目录下的敏感文件暴露、F3 API key 
 | DV-5 | 会话管理先于 SettingsTrust 完成，中间阶段需要一个安全的默认值 | SettingsTrust 实现之前，`settingSources` 一律为 `[]`（不加载任何设置文件，hooks 和放行规则都不生效）；SettingsTrust 通过同一个钩子接入（已完成） |
 | DV-6 | 加载 `project` 来源时，Claude Code 也会加载项目根目录的 `.mcp.json`（MCP 服务器会执行命令），3.10 的检查范围里没有它 | `.mcp.json` 归入 project 来源一起确认；一个来源只有在它所有存在的文件都已确认时才加载 |
 | DV-7 | macOS 的 `fs.watch`（FSEvents）有误报，例如监视开始后才送达的旧事件，会无故中断正在执行的一轮 | 收到事件后先比对 SHA-256，内容没变就忽略；每轮开始前也重新比对一次（ST-05） |
+| DV-8 | 协议里没有让 App 获取缩略图的消息，重装 App 后历史图片无法显示 | `session_history` 的图片块内联缩略图 base64（256px JPEG，通常几 KB 到几十 KB）；原图仍需 v2.1 的文件下载。缩略图用 macOS 自带的 `sips` 生成，不增加依赖 |
 
 ## 第十一部分：状态机
 
