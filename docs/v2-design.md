@@ -425,7 +425,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 
 **Agent → App**：
 1. **持久事件**（除 `assistant_delta`、`pong`、`status` 以外的所有事件）：带 `seq`，以明文存进 SQLite 的 outbox，发送时才用当前密钥加密。
-2. **临时事件**（`assistant_delta`）：也带 `seq`，但只放在内存环形缓冲区里（最多 2,000 条）。`status` 只发最新状态，不重放。
+2. **临时事件**（`assistant_delta`）：也带 `seq`，不入 outbox，断线即丢；重连时未写完的块用 `assistant_block` 快照补齐（DV-3）。`status` 不带 seq，只发最新状态；重连后每个会话补发一次最新状态。
 3. App 处理完后累积发送 `ack {upTo}`（每 500ms 或每 50 条一次）。Agent 收到后删除 `seq ≤ upTo` 的持久事件。
 4. **重连**：握手完成后，App 发 `resume {lastSeq, epoch}`。
    - 如果 epoch 和 Agent 的不一致，Agent 回 `resume_done {headSeq, epoch, reset: true}`。App 把 lastSeq 清零，清空 `answered_requests`，然后对所有会话调用 `session_open` 重新加载。
@@ -995,6 +995,8 @@ F1 握手没有身份认证、F2 主目录下的敏感文件暴露、F3 API key 
 |---|---|---|
 | DV-1 | relay 每个用户只保留一条手机连接，`peer_replaced` 帧会被转发给新手机并破坏新连接 | 取消 `peer_replaced`，旧手机以 relay 关闭码 `4000` 判断被替换（5.3、11.1） |
 | DV-2 | App 进入 CONNECTED 才开始心跳，重放超过 60 秒时 Agent 会误判心跳超时 | Agent 的心跳计时只在 PEER_READY 生效（3.5） |
+| DV-3 | App 对 `assistant_block` 快照整块替换、对增量追加；重放时同时补发环形缓冲区里的增量和快照会重复文本 | 重放时未写完的块**只发快照**（排在该块最后一个增量的 seq 位置），不补发增量；增量环形缓冲区取消。seq 按 1,000 个一块预留写盘，避免每个增量写库（F5），重启后从预留上限继续 |
+| DV-4 | epoch 变化时只回 `resume_done{reset}`，outbox 中的挂起审批等事件会丢失 | 先发 `resume_done{reset: true}`，再把 outbox 全部作为新事件发出（RL-17） |
 
 ## 第十一部分：状态机
 
