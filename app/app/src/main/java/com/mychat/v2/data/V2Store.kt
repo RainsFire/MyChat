@@ -63,8 +63,14 @@ class V2Store(
 
     // ---------------- EventStore ----------------
 
+    /** 第一次用到时才读数据库（构造时可能在主线程上） */
     @Volatile
-    private var sync: SyncStateEntity = dao.sync() ?: SyncStateEntity(lastSeq = 0, epoch = null)
+    private var cached: SyncStateEntity? = null
+    private var sync: SyncStateEntity
+        get() = cached ?: (dao.sync() ?: SyncStateEntity(lastSeq = 0, epoch = null)).also { cached = it }
+        set(v) {
+            cached = v
+        }
 
     override val lastSeq: Long get() = sync.lastSeq
     override val epoch: String? get() = sync.epoch
@@ -181,8 +187,8 @@ class V2Store(
                     val old = dao.session(s.getString("sid"))
                     dao.putSession(
                         SessionEntity(
-                            sid = s.getString("sid"), title = s.optString("title").ifEmpty { null }, cwd = s.optString("cwd"),
-                            model = s.optString("model"), mode = s.optString("mode"),
+                            sid = s.getString("sid"), title = s.str("title"), cwd = s.str("cwd"),
+                            model = s.str("model"), mode = s.str("mode"),
                             lastActiveAt = s.optLong("lastActiveAt", old?.lastActiveAt ?: 0), costUsd = s.optDouble("costUsd", 0.0),
                         ),
                     )
@@ -341,3 +347,6 @@ class V2Store(
 
     private fun countParts(msgs: JSONArray): Int = (0 until msgs.length()).sumOf { msgs.getJSONObject(it).optJSONArray("blocks")?.length() ?: 0 }
 }
+
+/** JSON 的 null / 缺失 / 空串都当作 null（optString 会把 null 变成字符串 "null"） */
+private fun JSONObject.str(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }

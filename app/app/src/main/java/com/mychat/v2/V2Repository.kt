@@ -31,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
 class V2Repository(
     identity: Signer,
     val store: V2Store,
-    sched: Scheduler,
+    private val sched: Scheduler,
     ws: WsFactory,
 ) : ConnectionListener {
 
@@ -52,7 +52,6 @@ class V2Repository(
     val conn = V2Connection(identity, store.pairing, store, store.outbox, sched, ws, this)
 
     init {
-        _conn.value = Conn(conn.state)
         store.onCommitted = ::onCommitted
     }
 
@@ -139,13 +138,14 @@ class V2Repository(
     fun sendMessage(sid: String, text: String, images: List<Pair<String, String>> = emptyList()): String {
         val cid = UUID.randomUUID().toString()
         val atts = JSONArray(images.map { (mime, b64) -> JSONObject().put("kind", "image").put("mime", mime).put("data", b64) })
-        store.addLocalUserMessage(sid, cid, text, if (images.isEmpty()) null else JSONObject().put("images", images.size).toString())
+        // 数据库操作都在连接线程上（Room 不允许主线程访问）；先显示再入发件箱，顺序由单线程保证
+        sched.post { store.addLocalUserMessage(sid, cid, text, if (images.isEmpty()) null else JSONObject().put("images", images.size).toString()) }
         conn.send(JSONObject().put("type", "user_message").put("cid", cid).put("sid", sid).put("text", text).put("attachments", atts))
         return cid
     }
 
     /** 撤回：还没发出就直接撤下；已送达则发 cancel_message（11.8） */
-    fun cancelMessage(sid: String, targetCid: String) {
+    fun cancelMessage(sid: String, targetCid: String) = sched.post {
         when (store.db().dao().itemByCid(targetCid)?.sendState) {
             "QUEUED", "FAILED" -> conn.withdraw(targetCid)
             "DELIVERED" -> {
@@ -168,23 +168,25 @@ class V2Repository(
     // ---------------- 审批 / 提问 / 设置确认 ----------------
 
     /** decision：allow | allow_always | deny。inputHash 原样带回，保证批准的就是看到的（3.11） */
-    fun answerPermission(req: RequestEntity, decision: String, suggestionIndex: Int? = null, message: String? = null) {
+    /** confirmBroad：只写工具名的"总是允许"规则（整个工具免审批），用户已二次确认（4.2 / PM-21） */
+    fun answerPermission(req: RequestEntity, decision: String, suggestionIndex: Int? = null, message: String? = null, confirmBroad: Boolean = false) {
         val r = JSONObject(req.json)
         val msg = JSONObject().put("type", "permission_response").put("reqId", req.reqId).put("inputHash", r.optString("inputHash"))
             .put("decision", decision).putOpt("suggestionIndex", suggestionIndex).putOpt("message", message)
-        store.markAnswered(req.reqId, msg)
-        conn.send(msg.put("sid", req.sid ?: JSONObject.NULL))
+        if (confirmBroad) msg.put("confirmBroad", true)
+        sched.post { store.markAnswered(req.reqId, msg) }
+        conn.send(JSONObject(msg.toString()).put("sid", req.sid ?: JSONObject.NULL))
     }
 
     fun answerQuestion(req: RequestEntity, answers: JSONObject, response: String? = null) {
         val msg = JSONObject().put("type", "question_response").put("reqId", req.reqId).put("answers", answers).putOpt("response", response)
-        store.markAnswered(req.reqId, msg)
-        conn.send(msg.put("sid", req.sid ?: JSONObject.NULL))
+        sched.post { store.markAnswered(req.reqId, msg) }
+        conn.send(JSONObject(msg.toString()).put("sid", req.sid ?: JSONObject.NULL))
     }
 
     /** decisions：[{path, sha256, accept}] */
     fun decideSettings(reviewId: String, decisions: JSONArray) {
-        store.markReviewDecided(reviewId)
+        sched.post { store.markReviewDecided(reviewId) }
         conn.send(JSONObject().put("type", "settings_decision").put("reviewId", reviewId).put("decisions", decisions))
     }
 }

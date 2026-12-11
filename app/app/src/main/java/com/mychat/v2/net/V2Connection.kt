@@ -62,8 +62,9 @@ class V2Connection(
         const val BACKOFF_MITM_CAP = 300_000L
     }
 
+    /** 初始化（读配对、发件箱）在连接线程上完成，之前先显示 DISCONNECTED */
     @Volatile
-    var state: ConnState = if (pairing.load() == null) ConnState.UNPAIRED else ConnState.DISCONNECTED
+    var state: ConnState = ConnState.DISCONNECTED
         private set
 
     private var username = ""
@@ -90,13 +91,18 @@ class V2Connection(
     private var unackedCount = 0
     private var ackedUpTo = 0L
 
-    private val queue = LinkedHashMap<String, OutMsg>().apply { outbox.load().forEach { put(it.cid, it) } }
+    private val queue = LinkedHashMap<String, OutMsg>()
 
     init {
-        // 进程重启：上次 SENDING 的消息回到 QUEUED（不计入重试次数）
-        queue.values.filter { it.state == OutState.SENDING }.forEach {
-            it.state = OutState.QUEUED
-            outbox.save(it)
+        // 数据库不能在主线程访问：放到连接线程上，并且排在所有公开操作之前
+        sched.post {
+            outbox.load().forEach { queue[it.cid] = it }
+            // 进程重启：上次 SENDING 的消息回到 QUEUED（不计入重试次数）
+            queue.values.filter { it.state == OutState.SENDING }.forEach {
+                it.state = OutState.QUEUED
+                outbox.save(it)
+            }
+            if (pairing.load() == null) to(ConnState.UNPAIRED) else listener.onState(state, null)
         }
     }
 

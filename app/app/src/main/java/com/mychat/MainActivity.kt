@@ -21,6 +21,8 @@ import com.mychat.ui.ChatScreen
 import com.mychat.ui.ChatViewModel
 import com.mychat.ui.LoginScreen
 import com.mychat.ui.theme.MyChatTheme
+import com.mychat.v2.ui.V2App
+import com.mychat.v2.ui.V2ViewModel
 import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
@@ -34,7 +36,8 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    MyChatNavHost()
+                    // v2：扫码配对 + 端到端加密（v1 界面保留在代码里，待 v2 上线后删除）
+                    V2App(hiltViewModel<V2ViewModel>())
                 }
             }
         }
@@ -42,14 +45,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        val viewModel = ViewModelProvider(this)[ChatViewModel::class.java]
-        viewModel.onAppForeground()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        val viewModel = ViewModelProvider(this)[ChatViewModel::class.java]
-        viewModel.onAppBackground()
+        // 回到前台：退避中立即重连
+        ViewModelProvider(this)[V2ViewModel::class.java].repo.onNetworkAvailable()
     }
 }
 

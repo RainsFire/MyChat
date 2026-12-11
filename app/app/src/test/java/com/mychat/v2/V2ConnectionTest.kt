@@ -204,6 +204,8 @@ class V2ConnectionTest {
     @Test
     fun initialState_unpairedWithoutPairing() {
         val c = V2Connection(app, InMemoryPairingStore(), store, outbox, sched, WsFactory { _, l -> FakeSocket(l) }, object : ConnectionListener {})
+        conn.state
+        sched.run() // 初始化在连接线程上
         assertEquals(ConnState.UNPAIRED, c.state)
         assertEquals(ConnState.DISCONNECTED, conn.state)
     }

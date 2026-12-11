@@ -90,6 +90,9 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // v2 扫码配对（不依赖 Google Play 服务）
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
     implementation("com.github.jeziellago:compose-markdown:0.3.6")
 
     implementation("androidx.navigation:navigation-compose:2.7.7")

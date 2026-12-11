@@ -194,6 +194,8 @@ class V2StoreTest {
     fun sessions_settings_errors_pairing() {
         commit(ev("session_list_result", "cid" to "l", "sessions" to JSONArray(listOf(JSONObject().put("sid", sid).put("title", "项目").put("cwd", "/Users/x/proj").put("model", "m").put("mode", "default").put("costUsd", 1.5)))))
         assertEquals("/Users/x/proj", db.dao().session(sid)!!.cwd)
+        commit(ev("session_list_result", "cid" to "l2", "sessions" to JSONArray(listOf(JSONObject().put("sid", sid).put("title", JSONObject.NULL).put("cwd", "/p")))))
+        assertNull("JSON null 不能变成字符串 \"null\"", db.dao().session(sid)!!.title)
         commit(ev("settings_review", "reviewId" to "rv1", "files" to JSONArray()))
         assertEquals("pending", db.dao().review("rv1")!!.state)
         store.markReviewDecided("rv1")
