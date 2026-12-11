@@ -8,6 +8,7 @@ const { ApprovalBroker } = require('./approvals');
 const { CostGuard } = require('./cost');
 const { SessionManager } = require('./sessions');
 const { PathGuard } = require('./pathguard');
+const { SettingsTrust } = require('./settings-trust');
 
 /**
  * @param {import('./daemon').AgentDaemon} daemon
@@ -18,7 +19,6 @@ const { PathGuard } = require('./pathguard');
  * @param {string} [opts.filesDir]
  * @param {string} [opts.home]
  * @param {string[]} [opts.extraDeny] 自定义拒绝项（SEC-14）
- * @param {object} [opts.settings]
  */
 function attachBusiness(daemon, opts) {
   const { db, channel, clock, log } = daemon;
@@ -29,6 +29,7 @@ function attachBusiness(daemon, opts) {
     onPendingChange: (sid, n) => sessions && sessions.onPendingChange(sid, n),
   });
   const cost = new CostGuard({ db, clock, limitUsd: opts.dayLimitUsd });
+  const settings = new SettingsTrust({ db, channel, home: opts.home, clock, log });
   sessions = new SessionManager({
     db, channel, broker, cost, clock, log,
     sdk: opts.sdk,
@@ -36,8 +37,10 @@ function attachBusiness(daemon, opts) {
     filesDir: opts.filesDir || path.join(os.homedir(), '.mychat-files'),
     home: opts.home,
     pathGuard,
-    settings: opts.settings,
+    settings,
   });
+  settings.onResolved = (sid) => sessions.settingsResolved(sid);
+  daemon.registerHandler('settings_decision', (msg) => settings.decide(msg));
 
   for (const [type, fn] of Object.entries(sessions.handlers())) daemon.registerHandler(type, fn);
   daemon.registerHandler('settings_info', (msg) => {
@@ -66,7 +69,7 @@ function attachBusiness(daemon, opts) {
 
   broker.recoverOrphans();
   sessions.recover();
-  daemon.business = { broker, cost, sessions, pathGuard };
+  daemon.business = { broker, cost, sessions, pathGuard, settings };
   return daemon.business;
 }
 

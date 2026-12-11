@@ -490,6 +490,10 @@ class SessionManager {
           if (!ok) continue; // 状态已变为 CRASHED / FAILED / CLOSED，重新判断
         }
         if (r.state !== S.IDLE) return; // RUNNING / STARTING / SETTINGS_PENDING：等待
+        if (this.settings.changedSince && this.settings.changedSince(r.settingsSnapshot || {}, this.q.get.get(sid).cwd)) {
+          await this._close(r, 'settings_changed'); // ST-05：下一轮开始前检测到变化
+          continue;
+        }
         this._submit(r, queue[0]);
       }
     } finally {
@@ -577,12 +581,17 @@ class SessionManager {
     }
     r.queryDay = dayKey(this.clock.now());
     r.lastActive = this.clock.now();
+    r.settingsSnapshot = gate.snapshot || {};
+    r.closeAfterTurn = null;
+    if (this.settings.watch) r.unwatch = this.settings.watch(row.cwd, () => this._onSettingsChanged(r));
     this._readLoop(r, query);
     this._to(r, S.IDLE);
     return true;
   }
 
   _teardown(r) {
+    r.unwatch?.();
+    r.unwatch = null;
     try { r.query?.close(); } catch (e) { /* ignore */ }
     r.input?.close();
     r.query = null;
@@ -739,6 +748,12 @@ class SessionManager {
     this._endTurn(r, outcome, turnCost);
     if (outcome === 'completed') this.setCol.crash_count.run(0, r.sid); // 成功一轮后清零
     this._to(r, S.IDLE);
+    if (r.closeAfterTurn) {
+      const reason = r.closeAfterTurn;
+      r.closeAfterTurn = null;
+      this._close(r, reason).then(() => this._schedulePump(r.sid));
+      return;
+    }
     this._schedulePump(r.sid);
   }
 
@@ -766,7 +781,33 @@ class SessionManager {
     this._to(r, S.CLOSING, reason);
     this.broker.cancel(r.sid, 'session_closed');
     this._teardown(r);
-    this._to(r, reason === 'settings_changed' ? S.SETTINGS_PENDING : S.CLOSED);
+    if (reason === 'settings_changed') {
+      // 推送新的 settings_review；如果文件又改回了已确认的内容，直接回到 CLOSED
+      const gate = this.settings.check(this.q.get.get(r.sid));
+      this._to(r, gate.pending ? S.SETTINGS_PENDING : S.CLOSED);
+    } else {
+      this._to(r, S.CLOSED);
+    }
+  }
+
+  /** 设置文件变化（fs.watch）：空闲时关闭；执行中先中断，本轮结束后关闭（ST-06 / 11.4） */
+  _onSettingsChanged(r) {
+    // fs.watch（FSEvents）会有误报，例如监视开始后才送达的旧事件：先比对哈希，内容没变就忽略，不能因此打断正在执行的一轮
+    const row = this.q.get.get(r.sid);
+    if (!row || !this.settings.changedSince(r.settingsSnapshot || {}, row.cwd)) return;
+    if (r.closeAfterTurn) return;
+    this.log.info?.(`[SESSION ${r.sid.slice(0, 8)}] 设置文件变化`);
+    if (r.state === S.IDLE) {
+      this._close(r, 'settings_changed').then(() => this._schedulePump(r.sid));
+    } else if (r.state === S.RUNNING && r.turn) {
+      r.closeAfterTurn = 'settings_changed';
+      if (r.turn.state !== T.INTERRUPTING) {
+        r.turn.state = T.INTERRUPTING;
+        this.broker.cancel(r.sid, 'interrupted');
+        r.query.interrupt().catch(() => {});
+      }
+    }
+    // STARTING：启动完成后 _pump 的 changedSince 检查会发现
   }
 
   /** 设置文件确认完成后，从 SETTINGS_PENDING 继续（SettingsTrust 调用） */

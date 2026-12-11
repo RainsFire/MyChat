@@ -64,6 +64,15 @@ const MIGRATIONS = [
   );
   CREATE TABLE cost_days (day TEXT PRIMARY KEY, cost_usd REAL NOT NULL DEFAULT 0, limit_override REAL);
   `,
+  // 3: 设置文件确认（3.10 / 11.10）
+  `
+  CREATE TABLE settings_trust (
+    path       TEXT PRIMARY KEY,
+    sha256     TEXT NOT NULL,
+    trusted    INTEGER NOT NULL,
+    decided_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 /**
