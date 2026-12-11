@@ -56,6 +56,8 @@ class V2Store(
 
     private val dao = db.dao()
 
+    fun db(): V2Database = db
+
     /** 提交事务之后回调：*_result 应答、需要重新 session_open 的会话（gap / reset）等交给仓库层 */
     var onCommitted: (JSONObject) -> Unit = {}
 

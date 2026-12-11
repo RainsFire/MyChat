@@ -1,0 +1,136 @@
+package com.mychat.v2
+
+import android.app.Application
+import androidx.room.Room
+import com.mychat.v2.crypto.P256
+import com.mychat.v2.crypto.PairingQr
+import com.mychat.v2.crypto.SoftwareSigner
+import com.mychat.v2.data.V2Database
+import com.mychat.v2.data.V2Store
+import com.mychat.v2.net.ConnState
+import com.mychat.v2.net.ExecutorScheduler
+import com.mychat.v2.net.OkHttpWsFactory
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+
+/**
+ * 全栈集成测试：V2Repository + Room + V2Connection + OkHttp ↔ 真实 relay ↔ 真实 Node v2 Agent（假 SDK，零费用）
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class V2RepositoryIntegrationTest {
+    private var harness: Harness? = null
+    private lateinit var db: V2Database
+    private lateinit var repo: V2Repository
+    private val sched = ExecutorScheduler()
+    private val h get() = harness!!
+    private val dao get() = db.dao()
+
+    @Before
+    fun setUp() {
+        harness = Harness.start()
+        assumeTrue("没有 node 或 agent 依赖，跳过", harness != null)
+        db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), V2Database::class.java).allowMainThreadQueries().build()
+        repo = V2Repository(SoftwareSigner(P256.generate()), V2Store(db), sched, OkHttpWsFactory())
+        repo.setCredentials(h.ready.getString("username"), h.ready.getString("password"), "Robolectric")
+    }
+
+    @After
+    fun tearDown() {
+        if (::repo.isInitialized) repo.disconnect()
+        sched.shutdown()
+        harness?.close()
+        if (::db.isInitialized) db.close()
+    }
+
+    private fun waitUntil(what: String, sec: Long = 15, pred: () -> Boolean) {
+        val end = System.currentTimeMillis() + sec * 1000
+        while (!pred()) {
+            check(System.currentTimeMillis() < end) { "等待超时：$what（连接 ${repo.connection.value}）" }
+            Thread.sleep(20)
+        }
+    }
+
+    private fun pairAndConnect() {
+        repo.pair(PairingQr.parse(h.pairCode().toString()))
+        waitUntil("CONNECTED") { repo.connection.value.state == ConnState.CONNECTED }
+    }
+
+    @Test
+    fun fullStack_chat_approval_settingsReview_reconnect() = runBlocking {
+        pairAndConnect()
+        assertTrue("配对信息已保存到 Room", dao.pairing() != null)
+
+        // 请求 / 应答
+        val models = repo.modelList()
+        assertEquals("model_list_result", models.getString("type"))
+        assertTrue(models.getJSONArray("models").length() >= 1)
+        val dir = repo.listDir("~")
+        assertTrue(dir.getJSONArray("entries").toString().contains("proj"))
+        val info = repo.settingsInfo()
+        assertEquals("5.0", dao.kv(V2Store.KV_DAY_LIMIT))
+        assertTrue(info.getJSONArray("denyList").toString().contains(".ssh"))
+
+        // 新建会话 + 聊天一轮
+        val sid = repo.createSession(File(h.home, "proj").path)
+        val c1 = repo.sendMessage(sid, "你好")
+        waitUntil("回复完成") { dao.itemByCid(c1)?.sendState == "DONE" }
+        val items = dao.items(sid)
+        assertEquals("user", items.first().kind)
+        assertTrue(items.any { it.kind == "text" && it.text.contains("收到：你好") && it.isFinal })
+        waitUntil("status 事件") { repo.status.value[sid] != null }
+
+        // 审批：工具调用 → permission_request → 允许 → 继续执行
+        val switch = repo.sendMessage(sid, "/script perm") // 假 SDK：切换剧本，下一条消息才执行
+        waitUntil("切换剧本") { dao.itemByCid(switch)?.sendState == "DONE" }
+        val c2 = repo.sendMessage(sid, "列一下目录")
+        waitUntil("审批请求") { dao.pendingRequests().isNotEmpty() }
+        val req = dao.pendingRequests().single()
+        assertEquals("permission", req.kind)
+        assertEquals("Bash", JSONObject(req.json).getString("toolName"))
+        repo.answerPermission(req, "allow")
+        waitUntil("执行完成") { dao.itemByCid(c2)?.sendState == "DONE" }
+        val tool = dao.items(sid).single { it.kind == "tool" }
+        assertEquals("README.md", JSONObject(tool.json!!).getString("summary"))
+        assertEquals("answered", dao.request(req.reqId)!!.state)
+
+        // 设置文件确认：首次带 .claude/settings.json 的项目 → review → 接受 → 会话启动
+        val sid2 = repo.createSession(File(h.home, "proj-settings").path)
+        val c3 = repo.sendMessage(sid2, "hi")
+        waitUntil("settings_review") { dao.pendingReviewsFlowSnapshot().isNotEmpty() }
+        val review = JSONObject(dao.pendingReviewsFlowSnapshot().single().json)
+        val f = review.getJSONArray("files").getJSONObject(0)
+        assertEquals("echo hook", f.getJSONArray("hooks").getJSONObject(0).getString("command"))
+        repo.decideSettings(review.getString("reviewId"), JSONArray().put(JSONObject().put("path", f.getString("path")).put("sha256", f.getString("sha256")).put("accept", true)))
+        waitUntil("确认后执行") { dao.itemByCid(c3)?.sendState == "DONE" }
+
+        // 断线期间的消息：先进发件箱，重连后发出；历史与 seq 都持久化在 Room
+        repo.disconnect()
+        waitUntil("DISCONNECTED") { repo.connection.value.state == ConnState.DISCONNECTED }
+        val c4 = repo.sendMessage(sid2, "离线时写的")
+        Thread.sleep(200)
+        assertEquals("QUEUED", dao.itemByCid(c4)!!.sendState)
+        assertEquals(1, dao.outboxPending().size)
+        repo.connect()
+        waitUntil("重连后送达并完成") { dao.itemByCid(c4)?.sendState == "DONE" }
+        assertTrue(dao.outboxPending().isEmpty())
+        assertTrue(dao.sync()!!.lastSeq > 0)
+    }
+
+    private fun com.mychat.v2.data.V2Dao.pendingReviewsFlowSnapshot() =
+        db.query("SELECT reviewId FROM settings_reviews WHERE state = 'pending'", null).use { c ->
+            buildList { while (c.moveToNext()) add(review(c.getString(0))!!) }
+        }
+}

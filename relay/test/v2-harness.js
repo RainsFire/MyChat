@@ -55,12 +55,23 @@ async function main() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-kt-'));
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-kt-home-')));
   fs.mkdirSync(path.join(home, 'proj'));
+  // 带设置文件的项目：会话启动前要求确认（3.10）
+  fs.mkdirSync(path.join(home, 'proj-settings', '.claude'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'proj-settings', '.claude', 'settings.json'), JSON.stringify({
+    permissions: { allow: ['Bash(npm test *)'] },
+    hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo hook' }] }] },
+  }));
   const sockPath = path.join(dataDir, 'agent.sock');
   const log = { info: (...a) => debug('[agent]', ...a), warn: (...a) => debug('[agent!]', ...a), error: (...a) => debug('[agent✗]', ...a) };
   const daemon = new AgentDaemon({
     dataDir, sockPath, keystore: new FileKeyStore(path.join(dataDir, 'keys')), relayUrl: URL, username: USER, password: PASS,
     createSocket: (u) => new WebSocket(u), log,
-    setup: (d) => attachBusiness(d, { sdk: createFakeSdk(), getApiKey: () => null, home, filesDir: path.join(home, '.mychat-files') }),
+    setup: (d) => attachBusiness(d, { sdk: createFakeSdk({
+      scripts: {
+        // 发 "/script perm" 切换：需要审批的工具调用
+        perm: [{ text: '我先列一下目录。' }, { tool: 'Bash', input: { command: 'ls' }, result: 'README.md' }, { text: '有一个 README.md。' }, { cost: 0.02 }],
+      },
+    }), getApiKey: () => null, home, filesDir: path.join(home, '.mychat-files') }),
   });
   await daemon.start();
   while (daemon.relay.state !== 'RELAY_UP') await new Promise((r) => setTimeout(r, 20));

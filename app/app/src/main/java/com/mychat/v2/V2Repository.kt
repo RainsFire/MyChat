@@ -1,0 +1,192 @@
+package com.mychat.v2
+
+import com.mychat.v2.crypto.PairingQr
+import com.mychat.v2.crypto.Signer
+import com.mychat.v2.data.RequestEntity
+import com.mychat.v2.data.V2Store
+import com.mychat.v2.net.ConnState
+import com.mychat.v2.net.ConnectionListener
+import com.mychat.v2.net.OutMsg
+import com.mychat.v2.net.Scheduler
+import com.mychat.v2.net.V2Connection
+import com.mychat.v2.net.WsFactory
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * v2 仓库：界面只和这一层打交道。
+ *
+ * - 连接状态、会话实时状态（status）用 StateFlow 暴露；聊天内容、审批、设置确认从 Room 的 Flow 读。
+ * - 请求类消息（dir_list、model_list、settings_info …）用 [request] 挂起等待同 cid 的结果。
+ * - epoch 变化（reset）或 outbox 溢出（gap）时自动重新加载受影响会话的历史（5.3）。
+ */
+class V2Repository(
+    identity: Signer,
+    val store: V2Store,
+    sched: Scheduler,
+    ws: WsFactory,
+) : ConnectionListener {
+
+    data class Conn(val state: ConnState, val detail: String? = null)
+
+    private val _conn = MutableStateFlow(Conn(ConnState.DISCONNECTED))
+    val connection: StateFlow<Conn> = _conn
+
+    /** sid → 最新的 status 事件（11.4 会话状态、mode、model、busy、queued、pendingApprovals） */
+    private val _status = MutableStateFlow<Map<String, JSONObject>>(emptyMap())
+    val status: StateFlow<Map<String, JSONObject>> = _status
+
+    private val _pong = MutableSharedFlow<JSONObject>(extraBufferCapacity = 16)
+    val transients: SharedFlow<JSONObject> = _pong
+
+    private val waiters = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+
+    val conn = V2Connection(identity, store.pairing, store, store.outbox, sched, ws, this)
+
+    init {
+        _conn.value = Conn(conn.state)
+        store.onCommitted = ::onCommitted
+    }
+
+    // ---------------- ConnectionListener ----------------
+
+    override fun onState(state: ConnState, detail: String?) {
+        _conn.value = Conn(state, detail)
+    }
+
+    override fun onTransient(event: JSONObject) {
+        when (event.optString("type")) {
+            "status" -> {
+                val sid = event.optString("sid")
+                if (sid.isNotEmpty()) _status.value = _status.value + (sid to event)
+            }
+            "resume_done" -> {
+                // 首次连接或 epoch 变化：拉会话列表，再逐个重新加载历史
+                if (event.optBoolean("reset")) reloadAll()
+            }
+        }
+        _pong.tryEmit(event)
+    }
+
+    override fun onOutbox(msg: OutMsg) {}
+
+    private fun onCommitted(e: JSONObject) {
+        when (e.optString("type")) {
+            "gap" -> e.optJSONArray("sids")?.let { a -> for (i in 0 until a.length()) openSession(a.getString(i)) }
+            "session_list_result" -> if (e.optString("cid") in reloadCids) {
+                reloadCids.remove(e.optString("cid"))
+                e.optJSONArray("sessions")?.let { a -> for (i in 0 until a.length()) openSession(a.getJSONObject(i).getString("sid")) }
+            }
+        }
+        val cid = e.optString("cid")
+        if (cid.isNotEmpty() && e.optString("type") != "received") waiters.remove(cid)?.complete(e)
+    }
+
+    private val reloadCids = ConcurrentHashMap.newKeySet<String>()
+
+    private fun reloadAll() {
+        reloadCids.add(conn.send(JSONObject().put("type", "session_list")))
+    }
+
+    // ---------------- 连接 ----------------
+
+    fun setCredentials(username: String, password: String, deviceName: String) = conn.setCredentials(username, password, deviceName)
+    fun pair(qr: PairingQr) = conn.pair(qr)
+    fun connect() = conn.connect()
+    fun disconnect() = conn.disconnect()
+    fun unpair() = conn.unpair()
+    fun onNetworkAvailable() = conn.onNetworkAvailable()
+
+    // ---------------- 请求 / 应答 ----------------
+
+    /** 发送请求并等待同 cid 的结果（*_result、session_created、session_history 或 error） */
+    suspend fun request(msg: JSONObject, timeoutMs: Long = 30_000): JSONObject {
+        val cid = UUID.randomUUID().toString()
+        val d = CompletableDeferred<JSONObject>()
+        waiters[cid] = d
+        conn.send(msg.put("cid", cid))
+        return try {
+            withTimeout(timeoutMs) { d.await() }
+        } finally {
+            waiters.remove(cid)
+        }
+    }
+
+    suspend fun listDir(path: String) = request(JSONObject().put("type", "dir_list").put("path", path))
+    suspend fun modelList() = request(JSONObject().put("type", "model_list"))
+    suspend fun settingsInfo() = request(JSONObject().put("type", "settings_info"))
+    suspend fun createSession(cwd: String, model: String? = null, mode: String? = null, title: String? = null): String {
+        val r = request(JSONObject().put("type", "session_create").put("cwd", cwd).putOpt("model", model).putOpt("mode", mode).putOpt("title", title))
+        if (r.optString("type") == "error") throw V2Error(r.optString("code"), r.optString("message"))
+        return r.getString("sid")
+    }
+    suspend fun overrideBudget(newLimitUsd: Double) = request(JSONObject().put("type", "budget_override").put("newLimitUsd", newLimitUsd))
+
+    // ---------------- 会话与消息 ----------------
+
+    fun openSession(sid: String, before: String? = null) =
+        conn.send(JSONObject().put("type", "session_open").put("sid", sid).put("limit", 50).putOpt("before", before))
+
+    /** 发送消息：先在本地显示（QUEUED），再进发件箱 */
+    fun sendMessage(sid: String, text: String, images: List<Pair<String, String>> = emptyList()): String {
+        val cid = UUID.randomUUID().toString()
+        val atts = JSONArray(images.map { (mime, b64) -> JSONObject().put("kind", "image").put("mime", mime).put("data", b64) })
+        store.addLocalUserMessage(sid, cid, text, if (images.isEmpty()) null else JSONObject().put("images", images.size).toString())
+        conn.send(JSONObject().put("type", "user_message").put("cid", cid).put("sid", sid).put("text", text).put("attachments", atts))
+        return cid
+    }
+
+    /** 撤回：还没发出就直接撤下；已送达则发 cancel_message（11.8） */
+    fun cancelMessage(sid: String, targetCid: String) {
+        when (store.db().dao().itemByCid(targetCid)?.sendState) {
+            "QUEUED", "FAILED" -> conn.withdraw(targetCid)
+            "DELIVERED" -> {
+                store.markCancelling(targetCid)
+                conn.send(JSONObject().put("type", "cancel_message").put("sid", sid).put("targetCid", targetCid))
+            }
+        }
+    }
+
+    fun retry(cid: String) = conn.retry(cid)
+
+    fun interrupt(sid: String, clearQueue: Boolean = false) =
+        conn.send(JSONObject().put("type", "interrupt").put("sid", sid).put("clearQueue", clearQueue))
+
+    fun setMode(sid: String, mode: String, approvePending: Boolean = false) =
+        conn.send(JSONObject().put("type", "set_mode").put("sid", sid).put("mode", mode).put("approvePending", approvePending))
+
+    fun setModel(sid: String, model: String) = conn.send(JSONObject().put("type", "set_model").put("sid", sid).put("model", model))
+
+    // ---------------- 审批 / 提问 / 设置确认 ----------------
+
+    /** decision：allow | allow_always | deny。inputHash 原样带回，保证批准的就是看到的（3.11） */
+    fun answerPermission(req: RequestEntity, decision: String, suggestionIndex: Int? = null, message: String? = null) {
+        val r = JSONObject(req.json)
+        val msg = JSONObject().put("type", "permission_response").put("reqId", req.reqId).put("inputHash", r.optString("inputHash"))
+            .put("decision", decision).putOpt("suggestionIndex", suggestionIndex).putOpt("message", message)
+        store.markAnswered(req.reqId, msg)
+        conn.send(msg.put("sid", req.sid ?: JSONObject.NULL))
+    }
+
+    fun answerQuestion(req: RequestEntity, answers: JSONObject, response: String? = null) {
+        val msg = JSONObject().put("type", "question_response").put("reqId", req.reqId).put("answers", answers).putOpt("response", response)
+        store.markAnswered(req.reqId, msg)
+        conn.send(msg.put("sid", req.sid ?: JSONObject.NULL))
+    }
+
+    /** decisions：[{path, sha256, accept}] */
+    fun decideSettings(reviewId: String, decisions: JSONArray) {
+        store.markReviewDecided(reviewId)
+        conn.send(JSONObject().put("type", "settings_decision").put("reviewId", reviewId).put("decisions", decisions))
+    }
+}
+
+class V2Error(val code: String, message: String) : Exception("$code: $message")
