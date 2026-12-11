@@ -151,6 +151,29 @@ node agent/test/test-fixes.js
 # 全部运行（226 个断言：relay 22 + e2e 21 + notification 77 + timing 31 + agent 24 + session 30 + fix 21）
 ```
 
+## v2 开发中（`v2` 分支）
+
+设计见 [`docs/v2-design.md`](docs/v2-design.md)，入门见 [`docs/v2-guide.md`](docs/v2-guide.md)。目前 Agent 侧已完成配对、SIGMA-I 握手、加密传输、可靠送达和控制套接字；Claude Agent SDK 接入和 App 端尚未开始。
+
+```bash
+cd agent
+# 可选：终端显示配对二维码
+npm install qrcode-terminal@0.12.0
+
+# 启动 v2 守护进程（SIT 数据在 ~/.mychat/sit，钥匙串条目前缀 mychat-sit）
+MYCHAT_ENV=sit MYCHAT_RELAY_URL=ws://your-server:9091 MYCHAT_USER=username MYCHAT_PASS=password node v2/main.js
+
+# 另开终端，通过控制套接字操作正在运行的守护进程
+MYCHAT_ENV=sit node v2/main.js pair              # 扫码配对，终端确认 y
+MYCHAT_ENV=sit node v2/main.js devices           # 已配对设备
+MYCHAT_ENV=sit node v2/main.js unpair <设备名>    # 手机丢失时解除配对
+MYCHAT_ENV=sit node v2/main.js rotate-identity   # 更换 Mac 身份，所有设备需重新配对
+MYCHAT_ENV=sit node v2/main.js status
+
+# v2 测试（零 API 费用）
+npm run test:v2
+```
+
 ## 更新日志
 
 ### v1.5 — Bug 修复与稳定性增强
