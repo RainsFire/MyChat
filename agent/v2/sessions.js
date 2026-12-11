@@ -432,7 +432,8 @@ class SessionManager {
     const row = this._sessionOrErr(msg);
     if (!row) return;
     const limit = Number.isInteger(msg.limit) && msg.limit > 0 && msg.limit <= 200 ? msg.limit : 50;
-    const send = (messages, hasMore) => this.channel.emit({ type: 'session_history', cid: msg.cid, sid: row.sid, messages, hasMore });
+    // before 原样带回：App 据此区分"整页替换"和"更早的一页"
+    const send = (messages, hasMore) => this.channel.emit({ type: 'session_history', cid: msg.cid, sid: row.sid, before: msg.before || null, messages, hasMore });
     if (!row.sdk_session_id) return send([], false);
     this.sdk.getSessionMessages(row.sdk_session_id, {}).then((all) => {
       const items = all.map((m) => this._historyItem(m, row.sid)).filter(Boolean);

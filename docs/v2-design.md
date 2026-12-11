@@ -500,7 +500,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | `model_list_result` | `cid, models[], default` | 2.0 | |
 | `session_list_result` | `cid, sessions[]` | 2.0 | |
 | `session_created` | `cid, sid` | 2.0 | |
-| `session_history` | `cid, sid, messages[], hasMore` | 2.0 | 图片只返回缩略图引用 |
+| `session_history` | `cid, sid, before, messages[], hasMore` | 2.0 | 图片只返回缩略图引用 |
 | `session_renamed` / `session_deleted` | `cid, sid` | 2.1 | |
 | `dir_list_result` | `cid, path, entries: [{name, isDir}]` | 2.0 | 拒绝列表中的条目不返回 |
 | `settings_review` | `reviewId, sid, files: [{path, sha256, source, allow[], ask[], deny[], hooks[], mcpServers[], plugins[], hasClaudeMd}]` | 2.0 | |
@@ -1001,6 +1001,7 @@ F1 握手没有身份认证、F2 主目录下的敏感文件暴露、F3 API key 
 | DV-6 | 加载 `project` 来源时，Claude Code 也会加载项目根目录的 `.mcp.json`（MCP 服务器会执行命令），3.10 的检查范围里没有它 | `.mcp.json` 归入 project 来源一起确认；一个来源只有在它所有存在的文件都已确认时才加载 |
 | DV-7 | macOS 的 `fs.watch`（FSEvents）有误报，例如监视开始后才送达的旧事件，会无故中断正在执行的一轮 | 收到事件后先比对 SHA-256，内容没变就忽略；每轮开始前也重新比对一次（ST-05） |
 | DV-8 | 协议里没有让 App 获取缩略图的消息，重装 App 后历史图片无法显示 | `session_history` 的图片块内联缩略图 base64（256px JPEG，通常几 KB 到几十 KB）；原图仍需 v2.1 的文件下载。缩略图用 macOS 自带的 `sips` 生成，不增加依赖 |
+| DV-9 | 7.1 要求在 v1 的 Room 数据库上迁移；v1 表结构与 v2 差别很大，原地迁移风险高 | v2 使用独立的 `mychat-v2.db`；v1 消息一次性导入名为"v1 历史"的只读会话，v1 数据库不改动。`session_history` 带回请求中的 `before`，App 据此区分整页替换和加载更早的一页 |
 
 ## 第十一部分：状态机
 
