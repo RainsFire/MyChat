@@ -98,6 +98,7 @@ async function runTests() {
     await testOfflineForward();
     await testCrypto();
     await testHeartbeat();
+    await testV2HandshakeForward();
   } catch (e) {
     console.error('测试异常:', e.message);
   }
@@ -352,6 +353,36 @@ async function testHeartbeat() {
   assert(pong.type === 'pong', '收到 pong 回复');
 
   ws.close();
+}
+
+/**
+ * 测试 11: v2 配对与握手消息转发（决策 D11）
+ */
+async function testV2HandshakeForward() {
+  console.log('[测试] v2 握手/配对消息转发');
+  const mobile = await wsConnect(URL);
+  const desktop = await wsConnect(URL);
+  mobile.send(JSON.stringify({ type: 'auth', username: 'testuser', password: 'testpass', device: 'mobile' }));
+  await wsMessageType(mobile, 'auth_ok');
+  desktop.send(JSON.stringify({ type: 'auth', username: 'testuser', password: 'testpass', device: 'desktop' }));
+  await wsMessageType(desktop, 'auth_ok');
+  await delay(200);
+
+  const toDesktop = ['pair_request', 'hello', 'hello_fin'];
+  const toMobile = ['pair_result', 'hello_ack', 'hello_reject'];
+  for (const type of toDesktop) {
+    mobile.send(JSON.stringify({ type, x: type }));
+    const m = await wsMessageType(desktop, type);
+    assert(m.x === type, `v2 转发 ${type}: mobile -> desktop`);
+  }
+  for (const type of toMobile) {
+    desktop.send(JSON.stringify({ type, x: type }));
+    const m = await wsMessageType(mobile, type);
+    assert(m.x === type, `v2 转发 ${type}: desktop -> mobile`);
+  }
+  mobile.close();
+  desktop.close();
+  await delay(300);
 }
 
 // 运行测试

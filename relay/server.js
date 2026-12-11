@@ -179,6 +179,13 @@ function handleMessage(ws, msg) {
     case 'key_init':
     case 'key_response':
     case 'encrypted':
+    // v2 配对与 SIGMA-I 握手（设计文档 3.3 / 3.4，决策 D11）
+    case 'pair_request':
+    case 'pair_result':
+    case 'hello':
+    case 'hello_ack':
+    case 'hello_fin':
+    case 'hello_reject':
       const forwarded = router.forward(ws, msg);
       console.log(`[RELAY] 转发 ${type}: ${ws._mychatDevice} -> ${forwarded ? '成功' : '失败(对端离线)'}`);
       if (!forwarded) {
