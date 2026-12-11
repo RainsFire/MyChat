@@ -181,6 +181,25 @@ class V2RepositoryIntegrationTest {
         assertTrue(log.contains("cancelReply:$sid"))
     }
 
+    /** IM-01 / IM-07：发图后本地显示缩略图；重新加载历史后，图片块带 Agent 生成的缩略图 */
+    @Test
+    fun image_send_and_historyThumb() = runBlocking {
+        pairAndConnect()
+        val sid = repo.createSession(File(h.home, "proj").path)
+        // 一张 2×2 的 PNG（Agent 只校验 base64 和大小，缩略图用 sips 生成；不在 macOS 上时缩略图为空）
+        val png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR42mP8z8DwnwEIGBkZGBgYGAAkBgL+QkWnZAAAAABJRU5ErkJggg=="
+        val cid = repo.sendMessage(sid, "看图", listOf("image/png" to png), listOf("THUMB"))
+        waitUntil("发图完成") { dao.itemByCid(cid)?.sendState == "DONE" }
+        assertEquals("THUMB", JSONObject(dao.itemByCid(cid)!!.json!!).getJSONArray("thumbs").getString(0))
+
+        repo.openSession(sid)
+        waitUntil("历史里的图片") { dao.items(sid).any { it.kind == "image" } }
+        val img = JSONObject(dao.items(sid).first { it.kind == "image" }.json!!)
+        assertTrue("属于用户消息", img.getBoolean("user"))
+        assertTrue(img.has("ref"))
+        if (System.getProperty("os.name").contains("Mac")) assertTrue("sips 生成了缩略图", img.optString("thumb").length > 20)
+    }
+
     private fun com.mychat.v2.data.V2Dao.pendingReviewsFlowSnapshot() =
         db.query("SELECT reviewId FROM settings_reviews WHERE state = 'pending'", null).use { c ->
             buildList { while (c.moveToNext()) add(review(c.getString(0))!!) }

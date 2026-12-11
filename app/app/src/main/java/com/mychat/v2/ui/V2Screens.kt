@@ -2,6 +2,19 @@ package com.mychat.v2.ui
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
+import com.mychat.v2.media.Images
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -625,7 +638,38 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
     val list = rememberLazyListState()
     val readOnly = session?.readOnly == true
     var confirmBypass by remember { mutableStateOf(false) }
+    // 同一条消息里相邻的图片合成一组显示
+    val display = remember(items) {
+        buildList<List<ChatItemEntity>> {
+            for (it in items) {
+                val last = lastOrNull()
+                if (it.kind == "image" && last != null && last[0].kind == "image" && last[0].uuid == it.uuid) set(size - 1, last + it) else add(listOf(it))
+            }
+        }
+    }
     val lastIsStreamingText = items.lastOrNull()?.let { it.kind == "text" && !it.isFinal } == true
+
+    val attachments by vm.attachments.collectAsState()
+    val preparing by vm.preparing.collectAsState()
+    val ctx = LocalContext.current
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Images.MAX_COUNT)) { vm.addImages(it) }
+    var shot by remember { mutableStateOf<android.net.Uri?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> shot?.let { if (ok) vm.addImages(listOf(it)) } }
+    val takePhoto = {
+        val dir = java.io.File(ctx.cacheDir, "camera").apply { mkdirs() }
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", java.io.File(dir, "shot-${System.currentTimeMillis()}.jpg"))
+        shot = uri
+        camera.launch(uri)
+    }
+    // 清单里有相机权限（扫码库带进来的）时，系统要求先授权才能调起拍照
+    val cameraPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) takePhoto() else vm.toast.value = "需要相机权限才能拍照"
+    }
+    val onAttach: (Boolean) -> Unit = { useCamera ->
+        if (!useCamera) gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        else if (ctx.checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) takePhoto()
+        else cameraPerm.launch(android.Manifest.permission.CAMERA)
+    }
 
     BackHandler(onBack = onBack)
     LaunchedEffect(items.size, myRequests.size, items.lastOrNull()?.text?.length) {
@@ -660,7 +704,7 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
                 }
             }
             if (items.isEmpty() && !readOnly) item { EmptyChat(session?.cwd) }
-            items(items, key = { it.id }) { ChatItem(vm, it) }
+            items(display, key = { it.first().id }) { g -> if (g.size > 1 || g[0].kind == "image") HistoryImages(g) else ChatItem(vm, g[0]) }
             items(myRequests, key = { it.reqId }) { r -> if (r.kind == "permission") PermissionCard(vm, r) else QuestionCard(vm, r) }
             item { if (busy && !lastIsStreamingText && myRequests.isEmpty()) TypingDots() else Spacer(Modifier.height(Gap.xs)) }
         }
@@ -668,6 +712,7 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
         if (!readOnly) Composer(
             mode = mode, model = model, busy = busy, enabled = conn.state == ConnState.CONNECTED || conn.state == ConnState.BACKOFF || conn.state == ConnState.WAITING_DESKTOP,
             onSend = { vm.send(it) }, onStop = { vm.interrupt(false) },
+            attachments = attachments, preparing = preparing, onAttach = onAttach, onRemove = vm::removeImage,
             onMode = { if (it == "bypassPermissions") confirmBypass = true else vm.setMode(it) },
             loadModels = { vm.models() }, onModel = { vm.setModel(it) },
         )
@@ -709,11 +754,13 @@ private fun EmptyChat(cwd: String?) {
 @Composable
 private fun Composer(
     mode: String, model: String?, busy: Boolean, enabled: Boolean,
-    onSend: (String) -> Unit, onStop: () -> Unit, onMode: (String) -> Unit,
+    onSend: (String) -> Boolean, onStop: () -> Unit, onMode: (String) -> Unit,
     loadModels: suspend () -> List<Pair<String, String>>, onModel: (String) -> Unit,
+    attachments: List<Images.Prepared>, preparing: Int, onAttach: (camera: Boolean) -> Unit, onRemove: (Int) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
     var modeMenu by remember { mutableStateOf(false) }
+    var attachMenu by remember { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().background(T.bg).navigationBarsPadding().padding(start = Gap.m, end = Gap.m, top = Gap.xs, bottom = Gap.m)) {
@@ -722,12 +769,48 @@ private fun Composer(
                 .padding(start = Gap.l, end = Gap.s, top = 14.dp, bottom = Gap.s),
         ) {
             val style = MaterialTheme.typography.bodyLarge.copy(color = T.text)
+            if (attachments.isNotEmpty() || preparing > 0) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = Gap.m), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
+                    attachments.forEachIndexed { idx, a ->
+                        Box(Modifier.size(64.dp)) {
+                            Thumb(a.thumb, Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
+                            Box(
+                                Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable { onRemove(idx) },
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Icons.Rounded.Close, "移除", tint = Color.White, modifier = Modifier.size(13.dp)) }
+                        }
+                    }
+                    repeat(preparing) {
+                        Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(T.surfaceAlt), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(20.dp), color = T.muted, strokeWidth = 2.dp)
+                        }
+                    }
+                }
+            }
             Box(Modifier.fillMaxWidth().padding(end = Gap.s).heightIn(min = 24.dp, max = 168.dp)) {
                 if (text.isEmpty()) Text(if (busy) "继续输入，会排在当前任务之后" else "给 Claude 发消息", style = style.copy(color = T.faint))
                 BasicTextField(text, { text = it }, Modifier.fillMaxWidth(), textStyle = style, cursorBrush = SolidColor(T.accent))
             }
             Spacer(Modifier.height(Gap.m))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Box(
+                        Modifier.size(28.dp).clip(CircleShape).border(1.dp, T.outline, CircleShape).clickable { attachMenu = true },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Rounded.Add, "添加图片", tint = T.muted, modifier = Modifier.size(18.dp)) }
+                    DropdownMenu(attachMenu, { attachMenu = false }, Modifier.background(T.surface).widthIn(min = 180.dp)) {
+                        DropdownMenuItem(
+                            { Text("从相册选择", style = MaterialTheme.typography.titleSmall) }, onClick = { attachMenu = false; onAttach(false) },
+                            leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, null, tint = T.muted, modifier = Modifier.size(20.dp)) },
+                        )
+                        DropdownMenuItem(
+                            { Text("拍照", style = MaterialTheme.typography.titleSmall) }, onClick = { attachMenu = false; onAttach(true) },
+                            leadingIcon = { Icon(Icons.Rounded.PhotoCamera, null, tint = T.muted, modifier = Modifier.size(20.dp)) },
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
                 Box {
                     Pill(
                         MODES.firstOrNull { it.first == mode }?.second ?: mode, warn = mode == "bypassPermissions", onClick = { modeMenu = true },
@@ -764,12 +847,12 @@ private fun Composer(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                val canSend = text.isNotBlank() && enabled
-                val showStop = busy && text.isBlank()
+                val canSend = (text.isNotBlank() || attachments.isNotEmpty()) && preparing == 0 && enabled
+                val showStop = busy && text.isBlank() && attachments.isEmpty()
                 Box(
                     Modifier.size(36.dp).clip(CircleShape)
                         .background(if (showStop) T.text else if (canSend) T.accent else T.surfaceAlt)
-                        .clickable(enabled = showStop || canSend) { if (showStop) onStop() else { onSend(text.trim()); text = "" } },
+                        .clickable(enabled = showStop || canSend) { if (showStop) onStop() else if (onSend(text)) text = "" },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -815,14 +898,16 @@ private fun ChatItem(vm: V2ViewModel, i: ChatItemEntity) {
         "user" -> {
             val withdrawn = i.sendState == "CANCELLED" || i.sendState == "WITHDRAWN"
             val maxW = (LocalConfiguration.current.screenWidthDp * 0.8f).dp
+            val thumbs = remember(i.json) { i.json?.let { JSONObject(it).optJSONArray("thumbs") }?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty() }
             Column(Modifier.fillMaxWidth().padding(top = Gap.xl, bottom = Gap.xs), horizontalAlignment = Alignment.End) {
-                Text(
+                if (i.text.isNotEmpty()) Text(
                     i.text,
                     style = MaterialTheme.typography.bodyLarge.copy(color = if (withdrawn) T.faint else T.text),
                     modifier = Modifier.widthIn(max = maxW)
                         .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp))
                         .background(T.userBubble).padding(horizontal = 14.dp, vertical = 9.dp),
                 )
+                if (thumbs.isNotEmpty()) ImageGrid(thumbs, maxW, Modifier.padding(top = if (i.text.isEmpty()) 0.dp else 6.dp))
                 sendMeta(i)?.let { (label, tone) ->
                     Row(Modifier.padding(top = 6.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (tone == Tone.Busy) { StatusDot(tone, 5.dp); Spacer(Modifier.width(5.dp)) }
@@ -851,10 +936,55 @@ private fun ChatItem(vm: V2ViewModel, i: ChatItemEntity) {
             linkifyMask = 0, // 不自动把 README.md 这类文件名识别成网址；Markdown 里显式写的链接照常可点
         )
         "tool" -> ToolRow(i)
-        "image" -> Row(
-            Modifier.padding(vertical = Gap.xs).clip(RoundedCornerShape(12.dp)).background(T.surfaceAlt).padding(horizontal = Gap.m, vertical = Gap.s),
-        ) { Text("图片", style = MaterialTheme.typography.labelMedium) }
+        "image" -> HistoryImages(listOf(i))
         "system" -> Notice(i.text, Modifier.padding(vertical = Gap.s))
+    }
+}
+
+/** 历史里的图片：Agent 内联了 256px 缩略图（DV-8）；缩略图丢了就显示占位 */
+@Composable
+private fun HistoryImages(g: List<ChatItemEntity>) {
+    val js = remember(g) { g.map { JSONObject(it.json ?: "{}") } }
+    val user = js.first().optBoolean("user")
+    val thumbs = js.mapNotNull { j -> j.optString("thumb").takeIf { !j.isNull("thumb") && it.isNotEmpty() } }
+    val maxW = (LocalConfiguration.current.screenWidthDp * 0.8f).dp
+    Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = Gap.xs), contentAlignment = if (user) Alignment.CenterEnd else Alignment.CenterStart) {
+        if (thumbs.isNotEmpty()) ImageGrid(thumbs, maxW)
+        else Row(
+            Modifier.clip(RoundedCornerShape(12.dp)).background(T.surfaceAlt).padding(horizontal = Gap.m, vertical = Gap.s),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Image, null, tint = T.muted, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(if (g.size > 1) "${g.size} 张图片" else "图片", style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+/** 本机缩略图（JPEG 字节） */
+@Composable
+private fun Thumb(bytes: ByteArray, modifier: Modifier) {
+    val bmp = remember(bytes) { runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+    if (bmp != null) Image(bmp, "图片", modifier.background(T.surfaceAlt), contentScale = ContentScale.Crop)
+    else Box(modifier.background(T.surfaceAlt))
+}
+
+/** 聊天里的图片：一张时按原比例显示，多张时排成方格 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ImageGrid(thumbs: List<String>, maxW: Dp, modifier: Modifier = Modifier) {
+    val decoded = remember(thumbs) { thumbs.map { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrDefault(ByteArray(0)) } }
+    if (decoded.size == 1) {
+        val bmp = remember(decoded) { runCatching { BitmapFactory.decodeByteArray(decoded[0], 0, decoded[0].size)?.asImageBitmap() }.getOrNull() }
+        if (bmp != null) {
+            val ratio = (bmp.width.toFloat() / bmp.height).coerceIn(0.75f, 2f)
+            val w = minOf(maxW, 200.dp)
+            Image(bmp, "图片", modifier.width(w).aspectRatio(ratio).clip(RoundedCornerShape(14.dp)).background(T.surfaceAlt), contentScale = ContentScale.Crop)
+            return
+        }
+    }
+    FlowRow(modifier.widthIn(max = maxW), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        decoded.forEach { Thumb(it, Modifier.size(80.dp).clip(RoundedCornerShape(10.dp))) }
     }
 }
 

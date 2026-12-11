@@ -1,7 +1,11 @@
 package com.mychat.v2.ui
 
 import android.app.Application
+import android.net.Uri
 import android.os.Build
+import com.mychat.v2.media.Images
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mychat.v2.SecureCredentials
@@ -91,6 +95,7 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
     // ---------------- 会话 ----------------
 
     fun openSession(sid: String) {
+        if (currentSid.value != sid) attachments.value = emptyList()
         currentSid.value = sid
         repo.openSession(sid)
     }
@@ -123,10 +128,42 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
         r
     }
 
-    fun send(text: String) {
-        val sid = currentSid.value ?: return
-        if (text.isBlank()) return
-        repo.sendMessage(sid, text)
+    /** 待发送的图片（已压缩），最多 5 张（IM-03） */
+    val attachments = MutableStateFlow<List<Images.Prepared>>(emptyList())
+    val preparing = MutableStateFlow(0)
+
+    fun addImages(uris: List<Uri>) {
+        val room = Images.MAX_COUNT - attachments.value.size - preparing.value
+        if (uris.size > room) toast.value = "每条消息最多 ${Images.MAX_COUNT} 张图片"
+        val take = uris.take(room.coerceAtLeast(0))
+        if (take.isEmpty()) return
+        preparing.value += take.size
+        viewModelScope.launch {
+            for (u in take) {
+                val r = withContext(Dispatchers.Default) { runCatching { Images.prepare(ctx.contentResolver, u) } }
+                preparing.value -= 1
+                r.onSuccess { p -> if (attachments.value.size < Images.MAX_COUNT) attachments.value = attachments.value + p }
+                    .onFailure { toast.value = it.message ?: "图片处理失败" }
+            }
+        }
+    }
+
+    fun removeImage(index: Int) {
+        attachments.value = attachments.value.filterIndexed { i, _ -> i != index }
+    }
+
+    /** 文字和图片至少有一样；发出后清空待发送的图片 */
+    fun send(text: String): Boolean {
+        val sid = currentSid.value ?: return false
+        val imgs = attachments.value
+        if (text.isBlank() && imgs.isEmpty()) return false
+        if (preparing.value > 0) {
+            toast.value = "图片还在处理，请稍等"
+            return false
+        }
+        repo.sendMessage(sid, text.trim(), imgs.map { "image/jpeg" to it.base64 }, imgs.map { it.thumbBase64 })
+        attachments.value = emptyList()
+        return true
     }
 
     fun cancel(cid: String) = currentSid.value?.let { repo.cancelMessage(it, cid) }

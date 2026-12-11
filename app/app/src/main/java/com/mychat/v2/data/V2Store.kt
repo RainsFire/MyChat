@@ -328,7 +328,7 @@ class V2Store(
                     "text" -> dao.insertItem(
                         ChatItemEntity(sid = sid, kind = if (user) "user" else "text", ord = ord, text = b.optString("text"), uuid = uuid, part = j, isFinal = true, sendState = if (user) "DONE" else null),
                     )
-                    "image" -> dao.insertItem(ChatItemEntity(sid = sid, kind = "image", ord = ord, uuid = uuid, part = j, json = b.toString(), isFinal = true))
+                    "image" -> dao.insertItem(ChatItemEntity(sid = sid, kind = "image", ord = ord, uuid = uuid, part = j, json = JSONObject(b.toString()).put("user", user).toString(), isFinal = true))
                     "tool_use" -> dao.insertItem(
                         ChatItemEntity(
                             sid = sid, kind = "tool", ord = ord, uuid = uuid, part = j, toolUseId = b.optString("toolUseId"), text = b.optString("name"),

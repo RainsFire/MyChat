@@ -44,6 +44,16 @@
             android:foregroundServiceType="dataSync"
             android:exported="false" />
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- v2：后台连接、通知栏审批（设计文档 2.5 / 3.11） -->
         <service
             android:name=".v2.notify.V2Service"

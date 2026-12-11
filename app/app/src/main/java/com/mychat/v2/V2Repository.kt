@@ -185,11 +185,13 @@ class V2Repository(
         conn.send(JSONObject().put("type", "session_open").put("sid", sid).put("limit", 50).putOpt("before", before))
 
     /** 发送消息：先在本地显示（QUEUED），再进发件箱 */
-    fun sendMessage(sid: String, text: String, images: List<Pair<String, String>> = emptyList()): String {
+    /** images：(mime, base64)；thumbs：本机显示用的缩略图 base64，只存本地，不发出去 */
+    fun sendMessage(sid: String, text: String, images: List<Pair<String, String>> = emptyList(), thumbs: List<String> = emptyList()): String {
         val cid = UUID.randomUUID().toString()
         val atts = JSONArray(images.map { (mime, b64) -> JSONObject().put("kind", "image").put("mime", mime).put("data", b64) })
         // 数据库操作都在连接线程上（Room 不允许主线程访问）；先显示再入发件箱，顺序由单线程保证
-        sched.post { store.addLocalUserMessage(sid, cid, text, if (images.isEmpty()) null else JSONObject().put("images", images.size).toString()) }
+        val local = if (images.isEmpty()) null else JSONObject().put("images", images.size).put("thumbs", JSONArray(thumbs)).toString()
+        sched.post { store.addLocalUserMessage(sid, cid, text, local) }
         conn.send(JSONObject().put("type", "user_message").put("cid", cid).put("sid", sid).put("text", text).put("attachments", atts))
         return cid
     }
