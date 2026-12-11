@@ -12,7 +12,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { Identity, fromScalar } = require('../v2/identity');
-const { buildRequest } = require('../v2/pairing');
+const { buildRequest, PairingSession } = require('../v2/pairing');
 const { HandshakeResponder, HandshakeInitiator } = require('../v2/handshake');
 const { FrameCipher } = require('../v2/frame-cipher');
 const { b64 } = require('../v2/wire');
@@ -44,6 +44,13 @@ const identity = new Identity(mac.privateKey);
 // 配对
 const qr = { v: 2, pairId: b64(Buffer.alloc(16, 0x55)), k: b64(Buffer.alloc(32, 0x66)), macFp: b64(identity.fingerprint), relay: 'ws://relay.test:9091' };
 const pairRequest = buildRequest(qr, app, 'vector-device');
+// pair_result：Mac 用同一个配对码回复（成功、被拒绝各一条）
+const ps = new PairingSession({ identity, store: null, confirm: null, relay: qr.relay });
+ps.pairId = Buffer.from(qr.pairId, 'base64');
+ps.key = Buffer.from(qr.k, 'base64');
+const parsedReq = { pairId: ps.pairId, appPub: app.publicRaw };
+const pairResultOk = ps._result(parsedReq, true, '');
+const pairResultRejected = ps._result(parsedReq, false, 'rejected');
 
 // 握手
 const init = new HandshakeInitiator({ app, macPub: mac.publicRaw, ephemeral: ephA, nonce: nA });
@@ -52,6 +59,8 @@ const hello = init.hello();
 const { reply: helloAck } = resp.onHello(hello);
 const { fin: helloFin, keys } = init.onAck(helloAck);
 resp.onFin(helloFin);
+// hello_reject：未配对的设备（同一个 hello 发给空的 store）
+const helloReject = new HandshakeResponder({ identity, store: { get: () => null } }).onHello(hello).reply;
 
 // 加密帧：App → Mac 两帧，Mac → App 一帧
 const appCipher = new FrameCipher(keys, 'app');
@@ -70,11 +79,12 @@ const vectors = {
     macEphemeral: { scalar: ephM.scalar, publicRaw: b64(ephM.publicRaw) },
     appEphemeral: { scalar: ephA.scalar, publicRaw: b64(ephA.publicRaw) },
   },
-  pairing: { qr, request: pairRequest },
+  pairing: { qr, request: pairRequest, resultOk: pairResultOk, resultRejected: pairResultRejected },
   handshake: {
     hello,
     helloAck,
     helloFin,
+    helloReject,
     th3: b64(keys.th3),
     connId: b64(keys.connId),
     trafficA2M: b64(keys.a2m),
