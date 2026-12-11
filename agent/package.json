@@ -7,7 +7,7 @@
     "start": "node agent.js",
     "test": "node test/test-agent.js",
     "start:v2": "node v2/main.js",
-    "test:v2": "node test/test-fake-sdk.js && node test/test-v2-crypto.js && node test/test-v2-link.js && node test/test-v2-channel.js && node ../relay/test/test-e2e-v2.js"
+    "test:v2": "node test/test-fake-sdk.js && node test/test-v2-crypto.js && node test/test-v2-link.js && node test/test-v2-channel.js && node test/test-v2-approvals.js && node ../relay/test/test-e2e-v2.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

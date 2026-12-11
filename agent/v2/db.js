@@ -22,6 +22,48 @@ const MIGRATIONS = [
   CREATE TABLE seen_cids (cid TEXT PRIMARY KEY, ts INTEGER NOT NULL);
   CREATE INDEX seen_cids_ts ON seen_cids(ts);
   `,
+  // 2: 审批（4.4 / 11.6）、"总是允许"规则（4.2）、会话索引与持久化输入队列（4.5）、费用（4.6）
+  `
+  CREATE TABLE approvals (
+    req_id      TEXT PRIMARY KEY,
+    sid         TEXT NOT NULL,
+    kind        TEXT NOT NULL,          -- permission | question
+    tool_name   TEXT NOT NULL,
+    input       TEXT NOT NULL,
+    input_hash  TEXT NOT NULL,
+    suggestions TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    expires_at  INTEGER NOT NULL,
+    state       TEXT NOT NULL           -- PENDING | ALLOWED | DENIED | TIMED_OUT | CANCELLED | ORPHANED
+  );
+  CREATE INDEX approvals_state ON approvals(state);
+  CREATE TABLE allow_rules (cwd TEXT NOT NULL, rule TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (cwd, rule));
+  CREATE TABLE sessions (
+    sid                   TEXT PRIMARY KEY,
+    sdk_session_id        TEXT,
+    title                 TEXT,
+    cwd                   TEXT NOT NULL,
+    model                 TEXT NOT NULL,
+    mode                  TEXT NOT NULL,
+    sandbox               INTEGER NOT NULL DEFAULT 0,
+    created_at            INTEGER NOT NULL,
+    last_active_at        INTEGER NOT NULL,
+    cost_usd              REAL NOT NULL DEFAULT 0,
+    last_query_total_usd  REAL NOT NULL DEFAULT 0,
+    crash_count           INTEGER NOT NULL DEFAULT 0,
+    failed                INTEGER NOT NULL DEFAULT 0,
+    running_turn          TEXT              -- 进行中的一轮 {turnId, cids}，Agent 重启后据此补发 agent_restarted
+  );
+  CREATE TABLE input_queue (
+    n           INTEGER PRIMARY KEY AUTOINCREMENT,
+    cid         TEXT NOT NULL UNIQUE,
+    sid         TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    attachments TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+  );
+  CREATE TABLE cost_days (day TEXT PRIMARY KEY, cost_usd REAL NOT NULL DEFAULT 0, limit_override REAL);
+  `,
 ];
 
 /**
