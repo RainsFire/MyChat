@@ -159,7 +159,7 @@ enum class Appearance(val key: String, val label: String) {
 
 /** 聊天正文字号（2026-12-12，2.1.9）：只缩放消息正文（助手回复、自己的气泡），不动界面文字。存本机、立即生效 */
 enum class TextSize(val key: String, val label: String, val scale: Float) {
-    Small("small", "小", 0.8f), Standard("standard", "标准", 1f), Large("large", "大", 1.25f), XLarge("xlarge", "特大", 1.5f);
+    Small("small", "小", 0.8f), Standard("standard", "标准", 1f), Large("large", "大", 1.5f), XLarge("xlarge", "特大", 2.25f);
 
     companion object {
         private const val PREFS = "mychat_v2_ui"
