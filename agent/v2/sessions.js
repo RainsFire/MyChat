@@ -35,7 +35,8 @@ function sdkMode(mode) {
   return mode === 'bypassPermissions' ? 'default' : mode;
 }
 const DEFAULT_MODEL = 'claude-opus-5-5';
-const MAX_ACTIVE = 3;
+/** 同时运行的会话数：默认不限（2026-12-12；~~原为 3~~）。空闲 30 分钟仍会自动关闭释放内存 */
+const MAX_ACTIVE = Infinity;
 const IDLE_CLOSE_MS = 30 * 60 * 1000;
 const MAX_CRASHES = 3;
 const TOOL_INPUT_MAX = 8 * 1024;
@@ -151,7 +152,7 @@ class SessionManager {
     this.home = opts.home || os.homedir();
     this.clock = opts.clock || realClock;
     this.log = opts.log || console;
-    this.maxActive = opts.maxActive || MAX_ACTIVE;
+    this.maxActive = opts.maxActive ?? MAX_ACTIVE;
     this.models = null;
     this.images = opts.images || new ImageStore({ filesDir: this.filesDir, log: this.log });
 

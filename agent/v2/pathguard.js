@@ -145,6 +145,30 @@ class PathGuard {
   }
 
   /**
+   * 新建文件夹（dir_create，2026-12-12）：父目录走完整检查；名字只允许单层、不能是 . / ..、不含 / 和控制字符；
+   * 新路径按名字再查一次拒绝列表（例如在 ~ 下新建 .ssh）。不递归、已存在报 already_exists。
+   * @returns {string} 新目录的真实路径
+   */
+  makeDir(parent, name) {
+    const dir = this.checkDir(parent);
+    if (typeof name !== 'string') throw new PathError('invalid_request', 'bad name');
+    const n = name.normalize('NFC').trim();
+    // eslint-disable-next-line no-control-regex
+    if (!n || n === '.' || n === '..' || n.includes('/') || /[\u0000-\u001f\u007f]/.test(n) || Buffer.byteLength(n) > 255) {
+      throw new PathError('invalid_request', 'bad folder name');
+    }
+    const target = path.join(dir, n);
+    if (this._denyByName(target)) throw new PathError('path_denied', 'path is in the deny list');
+    try {
+      fs.mkdirSync(target, { mode: 0o755 });
+    } catch (e) {
+      if (e.code === 'EEXIST') throw new PathError('already_exists', 'already exists');
+      throw new PathError('internal', e.message);
+    }
+    return this.checkDir(target);
+  }
+
+  /**
    * dir_list：拒绝列表中的条目不返回（SS-15）
    * @returns {{path: string, entries: Array<{name: string, isDir: boolean}>}}
    */

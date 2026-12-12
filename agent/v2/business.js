@@ -82,6 +82,15 @@ function attachBusiness(daemon, opts) {
       channel.emit({ type: 'error', code: e.code || 'internal', message: e.message, cid: msg.cid, sid: null });
     }
   });
+  daemon.registerHandler('dir_create', (msg) => {
+    try {
+      const p = pathGuard.makeDir(msg.path, msg.name);
+      log.info(`[DIR] 新建文件夹 ${p}`);
+      channel.emit({ type: 'dir_create_result', cid: msg.cid, path: p });
+    } catch (e) {
+      channel.emit({ type: 'error', code: e.code || 'internal', message: e.message, cid: msg.cid, sid: null });
+    }
+  });
   // 应用内更新（APK 放在 <dataDir>/update）
   const update = new UpdateServer({ dataDir: daemon.opts.dataDir, channel, log });
   for (const [type, fn] of Object.entries(update.handlers())) daemon.registerHandler(type, fn);

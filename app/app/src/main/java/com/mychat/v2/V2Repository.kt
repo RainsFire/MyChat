@@ -192,6 +192,7 @@ class V2Repository(
     }
 
     suspend fun listDir(path: String) = request(JSONObject().put("type", "dir_list").put("path", path))
+    suspend fun createDir(parent: String, name: String) = request(JSONObject().put("type", "dir_create").put("path", parent).put("name", name))
     suspend fun modelList() = request(JSONObject().put("type", "model_list"))
     suspend fun settingsInfo() = request(JSONObject().put("type", "settings_info"))
     suspend fun createSession(cwd: String, model: String? = null, mode: String? = null, title: String? = null): String {

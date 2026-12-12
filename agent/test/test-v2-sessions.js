@@ -526,6 +526,16 @@ async function run() {
     t.sdk.release('hold3');
   });
 
+  await test('SS-08b 默认不限制同时运行的会话数（2026-12-12）：5 个会话同时执行', async () => {
+    const t = setup({ sdkCfg: { scripts: { g: (x) => (x.startsWith('hold') ? [{ text: 'a' }, { gate: x }] : [{ text: 'ok' }]) }, defaultScript: 'g' } });
+    const sids = [];
+    for (let i = 0; i < 5; i++) sids.push(await t.create());
+    sids.forEach((s, i) => t.send(s, `hold${i}`));
+    await t.until(() => t.of('turn_start').length === 5, 'all 5 running');
+    assert.ok(!t.of('error').some((e) => e.code === 'too_many_active'));
+    sids.forEach((_, i) => t.sdk.release(`hold${i}`));
+  });
+
   await test('SM-30 设置文件未确认：SETTINGS_PENDING，不启动；确认后进入 STARTING 并执行', async () => {
     let pending = true;
     const t = setup({ settings: { check: () => ({ pending, settingSources: ['project'] }) } });

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.ui.graphics.asImageBitmap
@@ -131,6 +132,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.shadow
@@ -570,6 +573,7 @@ private fun DirPickerSheet(vm: V2ViewModel, onDismiss: () -> Unit, onPick: (Stri
     var entries by remember { mutableStateOf<List<String>?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var confirmHome by remember { mutableStateOf(false) }
+    var newFolder by remember { mutableStateOf(false) }
     LaunchedEffect(path) {
         err = null
         entries = null
@@ -587,8 +591,16 @@ private fun DirPickerSheet(vm: V2ViewModel, onDismiss: () -> Unit, onPick: (Stri
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
             Text("选择项目目录", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = Gap.xxl))
             Spacer(Modifier.height(Gap.xs))
-            Text("Claude 只能在这个目录里读写文件", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = Gap.xxl))
-            Spacer(Modifier.height(Gap.m))
+            Row(Modifier.fillMaxWidth().padding(start = Gap.xxl, end = Gap.m), verticalAlignment = Alignment.CenterVertically) {
+                Text("Claude 只能在这个目录里读写文件", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                // 新建文件夹（2026-12-12，2.1.11）：建在当前浏览的目录下，建好后自动进入
+                TextButton({ newFolder = true }, enabled = shown != null && err == null) {
+                    Icon(Icons.Rounded.CreateNewFolder, null, tint = T.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("新建文件夹", color = T.accent, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Spacer(Modifier.height(Gap.xs))
             // 面包屑
             val crumbs = shortPath(shown, home).split('/').filter { it.isNotEmpty() }
             val crumbScroll = rememberScrollState()
@@ -637,9 +649,63 @@ private fun DirPickerSheet(vm: V2ViewModel, onDismiss: () -> Unit, onPick: (Stri
             }
         }
     }
+    if (newFolder) shown?.let { parent ->
+        NewFolderDialog(vm, parent, onDismiss = { newFolder = false }, onCreated = { p -> newFolder = false; path = p })
+    }
     if (confirmHome) ConfirmDialog(
         "在整个主目录工作？", "Claude 将可以读写主目录下的所有文件（受保护的目录除外）。建议选择具体的项目目录。",
         "仍然使用主目录", danger = true, onConfirm = { confirmHome = false; shown?.let(onPick) }, onDismiss = { confirmHome = false },
+    )
+}
+
+/** 新建文件夹对话框：名字校验在 Agent 侧（pathguard.makeDir），这里只做空值和 "/" 的即时提示 */
+@Composable
+private fun NewFolderDialog(vm: V2ViewModel, parent: String, onDismiss: () -> Unit, onCreated: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    // 弹出时直接聚焦输入框、弹出键盘
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { delay(150); runCatching { focus.requestFocus() } }
+    val trimmed = name.trim()
+    val localErr = when {
+        trimmed.contains('/') -> "名字里不能有 /"
+        trimmed == "." || trimmed == ".." -> "不能用这个名字"
+        else -> null
+    }
+    fun submit() {
+        if (trimmed.isEmpty() || localErr != null || busy) return
+        busy = true
+        err = null
+        scope.launch {
+            vm.createDir(parent, trimmed).onSuccess(onCreated).onFailure {
+                err = when (it.message) {
+                    "already_exists" -> "已经有同名的文件或文件夹"
+                    "path_denied" -> "这个位置受保护，不能新建"
+                    "invalid_request" -> "名字不合法"
+                    else -> "新建失败：${it.message}"
+                }
+            }
+            busy = false
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = T.surface, shape = RoundedCornerShape(24.dp),
+        title = { Text("新建文件夹", style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Gap.s)) {
+                Text("建在 ${shortPath(parent)} 下", style = MaterialTheme.typography.bodySmall)
+                AppTextField(name, { name = it; err = null }, "名称", placeholder = "例如 my-project", imeAction = ImeAction.Done, onIme = { submit() }, fieldModifier = Modifier.focusRequester(focus))
+                (localErr ?: err)?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(color = T.danger)) }
+            }
+        },
+        confirmButton = {
+            TextButton({ submit() }, enabled = trimmed.isNotEmpty() && localErr == null && !busy) {
+                Text(if (busy) "正在新建…" else "新建", color = T.accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = { TextButton(onDismiss) { Text("取消", color = T.accent, fontWeight = FontWeight.Medium) } },
     )
 }
 

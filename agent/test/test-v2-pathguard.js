@@ -45,6 +45,20 @@ const g = new PathGuard({ home: HOME, extraDeny: ['café', 'Projects/app/secret'
 async function run() {
   console.log('\n=== v2 路径保护测试 ===\n');
 
+  await test('DIR-01 新建文件夹：主目录下可建；拒绝目录、拒绝名、非法名、已存在、主目录外都被拒', async () => {
+    const p = g.makeDir('~/Projects', '新项目');
+    assert.strictEqual(p, `${HOME}/Projects/新项目`);
+    assert.ok(fs.statSync(p).isDirectory());
+    denied(() => g.makeDir('~/Projects', '新项目'), 'already_exists');
+    denied(() => g.makeDir('~', '.ssh'));
+    denied(() => g.makeDir('~/.ssh', 'x'));
+    denied(() => g.makeDir('~', 'café')); // 自定义拒绝列表
+    for (const bad of ['', '  ', '.', '..', 'a/b', 'a\nb', 'x'.repeat(256)]) denied(() => g.makeDir('~/Projects', bad), 'invalid_request');
+    denied(() => g.makeDir(SIBLING, 'x'));
+    denied(() => g.makeDir('~/nope', 'x'), 'path_not_found');
+    assert.ok(!fs.existsSync(`${SIBLING}/x`));
+  });
+
   await test('SEC-01 dir_list ~/.ssh → path_denied', async () => {
     denied(() => g.listDir('~/.ssh'));
     denied(() => g.listDir(`${HOME}/.ssh`));

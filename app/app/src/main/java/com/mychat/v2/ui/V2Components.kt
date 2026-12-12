@@ -282,6 +282,7 @@ fun AppTextField(
     value: String, onChange: (String) -> Unit, label: String?, modifier: Modifier = Modifier,
     placeholder: String? = null, singleLine: Boolean = true, password: Boolean = false, mono: Boolean = false, minLines: Int = 1,
     keyboardType: KeyboardType = KeyboardType.Text, imeAction: ImeAction = ImeAction.Default, onIme: (() -> Unit)? = null,
+    fieldModifier: Modifier = Modifier, // 作用在输入框本身（例如 focusRequester）
 ) {
     val src = remember { MutableInteractionSource() }
     val focused by src.collectIsFocusedAsState()
@@ -292,7 +293,7 @@ fun AppTextField(
         }
         val style = MaterialTheme.typography.bodyLarge.copy(color = T.text, fontFamily = if (mono) Mono else null, fontSize = if (mono) 13.sp else 15.5.sp, lineHeight = if (mono) 19.sp else 22.sp)
         BasicTextField(
-            value, onChange, Modifier.fillMaxWidth(), textStyle = style, singleLine = singleLine, minLines = minLines, maxLines = if (singleLine) 1 else 8,
+            value, onChange, Modifier.fillMaxWidth().then(fieldModifier), textStyle = style, singleLine = singleLine, minLines = minLines, maxLines = if (singleLine) 1 else 8,
             visualTransformation = if (password && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = if (password) KeyboardType.Password else keyboardType, imeAction = imeAction),
             keyboardActions = if (onIme != null) KeyboardActions(onAny = { onIme() }) else KeyboardActions.Default, // 不覆盖时「下一项」会自动跳到下个输入框

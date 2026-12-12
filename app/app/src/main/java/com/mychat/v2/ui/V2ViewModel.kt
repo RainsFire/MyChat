@@ -163,6 +163,13 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
         }
     }
 
+    /** 新建文件夹（2.1.11）；成功返回新目录的完整路径 */
+    suspend fun createDir(parent: String, name: String): Result<String> = runCatching {
+        val r = repo.createDir(parent, name)
+        if (r.optString("type") == "error") throw IllegalStateException(r.optString("code"))
+        r.getString("path")
+    }
+
     suspend fun listDir(path: String): Result<JSONObject> = runCatching {
         val r = repo.listDir(path)
         if (r.optString("type") == "error") throw IllegalStateException(r.optString("code"))
