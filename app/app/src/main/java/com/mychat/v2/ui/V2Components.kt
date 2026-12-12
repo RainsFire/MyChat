@@ -43,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -71,7 +72,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -99,7 +100,7 @@ import org.json.JSONObject
 fun BrandMark(size: Dp = 52.dp) {
     Box(
         Modifier.size(size).clip(RoundedCornerShape(size * 0.3f))
-            .background(Brush.linearGradient(listOf(T.accent, Color(0xFFE8956F)))),
+            .background(Brush.linearGradient(listOf(T.accent, Color(0xFF5E5CE6)))),
         contentAlignment = Alignment.Center,
     ) {
         Text("✦", color = Color.White, fontSize = (size.value * 0.46f).sp, fontWeight = FontWeight.Bold)
@@ -146,17 +147,20 @@ fun Pill(text: String, tone: Tone? = null, modifier: Modifier = Modifier, onClic
     }
 }
 
-/** 三个跳动的点：Claude 正在思考 */
+/** 三个跳动的点：Claude 正在思考（灰色小气泡） */
 @Composable
 fun TypingDots() {
     val tr = rememberInfiniteTransition(label = "typing")
-    Row(Modifier.padding(vertical = 12.dp, horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    Row(
+        Modifier.padding(vertical = 8.dp).clip(RoundedCornerShape(18.dp)).background(T.surfaceAlt).padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
         repeat(3) { i ->
             val s by tr.animateFloat(
-                initialValue = 0.55f, targetValue = 1f,
+                initialValue = 0.4f, targetValue = 1f,
                 animationSpec = infiniteRepeatable(tween(480, delayMillis = i * 160, easing = LinearEasing), RepeatMode.Reverse), label = "d$i",
             )
-            Box(Modifier.size(7.dp).scale(s).alpha(s).clip(CircleShape).background(T.accent))
+            Box(Modifier.size(7.dp).alpha(s).clip(CircleShape).background(T.muted))
         }
     }
 }
@@ -185,21 +189,30 @@ fun ConnectionBanner(visible: Boolean, text: String, tone: Tone) {
     }
 }
 
-/** 统一顶栏：返回 + 标题 / 副标题 + 右侧操作，高 56 */
+/** 统一顶栏（iOS 导航栏）：左侧蓝色返回，标题 / 副标题居中，右侧操作，高 52 */
 @Composable
 fun TopBar(title: String, onBack: (() -> Unit)? = null, subtitle: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(start = if (onBack != null) 4.dp else Gap.page, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = T.text) }
-        Column(Modifier.weight(1f).padding(start = if (onBack != null) 2.dp else 0.dp)) {
+    Box(Modifier.fillMaxWidth().statusBarsPadding().height(52.dp)) {
+        if (onBack != null) {
+            Row(
+                Modifier.align(Alignment.CenterStart).padding(start = 4.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onBack).padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) { Icon(Icons.AutoMirrored.Rounded.ArrowBackIos, "返回", tint = T.accent, modifier = Modifier.size(22.dp)) }
+        }
+        Column(
+            Modifier.align(if (onBack != null) Alignment.Center else Alignment.CenterStart).padding(horizontal = if (onBack != null) 64.dp else Gap.page),
+            horizontalAlignment = if (onBack != null) Alignment.CenterHorizontally else Alignment.Start,
+        ) {
             Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             subtitle?.invoke()
         }
-        actions()
+        Row(Modifier.align(Alignment.CenterEnd).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
     }
 }
+
+/** 发丝分隔线（0.5dp） */
+@Composable
+fun Hairline(modifier: Modifier = Modifier) = HorizontalDivider(modifier, thickness = 0.5.dp, color = T.outline)
 
 /** 提示条：错误 / 警告 */
 @Composable
@@ -224,10 +237,11 @@ fun Notice(text: String, modifier: Modifier = Modifier, tone: Tone = Tone.Error)
 @Composable
 fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, loading: Boolean = false, icon: ImageVector? = null, danger: Boolean = false, compact: Boolean = false) {
     Button(
-        onClick, modifier.height(if (compact) 42.dp else 50.dp), enabled = enabled && !loading, shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
+        onClick, modifier.height(if (compact) 44.dp else 50.dp), enabled = enabled && !loading, shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (danger) T.danger else T.accent, contentColor = T.onAccent,
-            disabledContainerColor = T.surfaceAlt, disabledContentColor = T.faint,
+            // iOS 的禁用态：同色变淡，而不是变灰（放在灰卡片里也看得出是按钮）
+            disabledContainerColor = (if (danger) T.danger else T.accent).copy(alpha = 0.35f), disabledContentColor = T.onAccent.copy(alpha = 0.9f),
         ),
         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -236,21 +250,25 @@ fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = T.faint)
         } else {
             if (icon != null) { Icon(icon, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
-            Text(text, style = if (compact) MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.labelLarge, maxLines = 1)
+            Text(text, style = (if (compact) MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.labelLarge).copy(color = LocalContentColor.current), maxLines = 1)
         }
     }
 }
 
+/** 次要按钮（iOS tinted 按钮）：强调色淡底 + 强调色文字，白底和灰卡片上都清楚 */
 @Composable
 fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null, danger: Boolean = false, compact: Boolean = false) {
-    OutlinedButton(
-        onClick, modifier.height(if (compact) 42.dp else 50.dp), enabled = enabled, shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
-        border = BorderStroke(1.dp, if (danger) T.danger.copy(alpha = 0.4f) else T.outline),
-        colors = ButtonDefaults.outlinedButtonColors(containerColor = T.surface, contentColor = if (danger) T.danger else T.text),
+    Button(
+        onClick, modifier.height(if (compact) 44.dp else 50.dp), enabled = enabled, shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = (if (danger) T.danger else T.accent).copy(alpha = 0.12f), contentColor = if (danger) T.danger else T.accent,
+            disabledContainerColor = T.surfaceAlt, disabledContentColor = T.faint,
+        ),
+        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp),
         contentPadding = PaddingValues(horizontal = 16.dp),
     ) {
         if (icon != null) { Icon(icon, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
-        Text(text, style = if (compact) MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.labelLarge, maxLines = 1)
+        Text(text, style = (if (compact) MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.labelLarge).copy(color = LocalContentColor.current), maxLines = 1)
     }
 }
 
@@ -280,8 +298,8 @@ fun AppTextField(
             cursorBrush = SolidColor(T.accent), interactionSource = src,
             decorationBox = { inner ->
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(RoundedCornerShape(14.dp)).background(T.surface)
-                        .border(if (focused) 1.5.dp else 1.dp, if (focused) T.accent else T.outline, RoundedCornerShape(14.dp))
+                    Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(RoundedCornerShape(12.dp)).background(T.surface)
+                        .border(1.dp, if (focused) T.accent else T.outline, RoundedCornerShape(12.dp))
                         .padding(start = 14.dp, end = if (password) 4.dp else 14.dp, top = 12.dp, bottom = 12.dp),
                     verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
                 ) {
@@ -306,8 +324,8 @@ fun AppTextField(
 @Composable
 fun SectionCard(modifier: Modifier = Modifier, border: Color? = null, padding: PaddingValues = PaddingValues(16.dp), spacing: Dp = 12.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)
-            .border(1.dp, border ?: T.outline, RoundedCornerShape(18.dp)).padding(padding),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(T.surfaceAlt)
+            .then(if (border != null) Modifier.border(1.dp, border, RoundedCornerShape(16.dp)) else Modifier).padding(padding),
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )
@@ -321,7 +339,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 
 /** 卡片内分隔线，从文字起点开始 */
 @Composable
-fun InsetDivider(start: Dp = 66.dp) = HorizontalDivider(color = T.outline, thickness = 1.dp, modifier = Modifier.padding(start = start))
+fun InsetDivider(start: Dp = 66.dp) = HorizontalDivider(color = T.outline, thickness = 0.5.dp, modifier = Modifier.padding(start = start))
 
 @Composable
 fun ListRow(
@@ -358,8 +376,7 @@ fun CodeBlock(text: String, modifier: Modifier = Modifier, highlightInvisible: B
     val hl = T.danger
     SelectionContainer {
         Box(
-            modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (danger) T.dangerSoft else T.code)
-                .border(1.dp, if (danger) T.danger.copy(alpha = 0.2f) else T.outline.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (danger) T.dangerSoft else T.bg)
                 .heightIn(max = maxHeight).verticalScroll(rememberScrollState()),
         ) {
             Text(

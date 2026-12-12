@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -79,6 +80,9 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.outlined.Settings as OutlinedSettings
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Warning
@@ -113,6 +117,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -132,7 +137,6 @@ import com.mychat.v2.data.ChatItemEntity
 import com.mychat.v2.data.RequestEntity
 import com.mychat.v2.data.SettingsReviewEntity
 import com.mychat.v2.net.ConnState
-import dev.jeziellago.compose.markdowntext.MarkdownText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -443,8 +447,8 @@ private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = Gap.page, end = Gap.xs, top = Gap.m), verticalAlignment = Alignment.CenterVertically) {
-                Text("会话", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                IconButton(onSettings) { Icon(Icons.Rounded.Settings, "设置", tint = T.muted) }
+                Text("会话", style = MaterialTheme.typography.displaySmall, modifier = Modifier.weight(1f))
+                IconButton(onSettings) { Icon(Icons.Outlined.OutlinedSettings, "设置", tint = T.accent, modifier = Modifier.size(24.dp)) }
             }
             Row(Modifier.padding(start = Gap.page, end = Gap.page, top = Gap.xs, bottom = Gap.m), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                 Pill(if (conn.state == ConnState.CONNECTED) "Mac 已连接" else connLabel(conn.state, conn.detail), connTone(conn.state, conn.detail))
@@ -455,18 +459,21 @@ private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings
                 LazyColumn(
                     Modifier.weight(1f),
                     contentPadding = PaddingValues(start = Gap.l, end = Gap.l, top = Gap.xs, bottom = 112.dp),
-                    verticalArrangement = Arrangement.spacedBy(Gap.s),
                 ) {
-                    items(sessions, key = { it.sid }) { s ->
+                    // iOS 分组列表：所有会话在一张灰底圆角卡片里，行间发丝分隔线
+                    itemsIndexed(sessions, key = { _, it -> it.sid }) { idx, s ->
                         val st = statusMap[s.sid]
                         val busy = st?.optBoolean("busy") == true
                         val waiting = (st?.optInt("pendingApprovals") ?: 0) > 0
+                        val top = if (idx == 0) 16.dp else 0.dp
+                        val bottom = if (idx == sessions.lastIndex) 16.dp else 0.dp
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(T.surfaceAlt)) {
+                        if (idx > 0) HorizontalDivider(Modifier.padding(start = 66.dp), thickness = 0.5.dp, color = T.outline)
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(T.surface).border(1.dp, T.outline, RoundedCornerShape(16.dp))
-                                .clickable { onOpen(s.sid) }.padding(horizontal = 14.dp, vertical = 13.dp),
+                            Modifier.fillMaxWidth().clickable { onOpen(s.sid) }.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (s.readOnly) IconTile(Icons.Rounded.History, tint = T.muted, bg = T.surfaceAlt, size = 38.dp) else IconTile(Icons.Rounded.Folder, size = 38.dp)
+                            if (s.readOnly) IconTile(Icons.Rounded.History, tint = T.onAccent, bg = T.faint, size = 38.dp) else IconTile(Icons.Rounded.Folder, tint = T.onAccent, bg = T.accent, size = 38.dp)
                             Spacer(Modifier.width(Gap.m))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(s.title ?: s.cwd?.substringAfterLast('/')?.ifEmpty { "~" } ?: "会话", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -483,6 +490,9 @@ private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings
                                     else -> Text(relativeTime(s.lastActiveAt), style = MaterialTheme.typography.labelSmall)
                                 }
                             }
+                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.Rounded.ChevronRight, null, tint = T.faint, modifier = Modifier.size(18.dp))
+                        }
                         }
                     }
                 }
@@ -547,12 +557,15 @@ private fun DirPickerSheet(vm: V2ViewModel, onDismiss: () -> Unit, onPick: (Stri
             }
             HorizontalDivider(color = T.outline, modifier = Modifier.padding(top = Gap.m))
             Box(Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 420.dp)) {
+                // 先取快照：切换目录时 entries 会被置空，LazyColumn 的内容 lambda 稍后才执行，不能再读可变状态（曾因此 NPE）
+                val list = entries
+                val error = err
                 when {
-                    entries == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp, color = T.accent)
-                    err != null -> Notice(err!!, Modifier.padding(Gap.l))
-                    entries!!.isEmpty() -> Text("没有子目录", style = MaterialTheme.typography.bodyMedium.copy(color = T.muted), modifier = Modifier.align(Alignment.Center))
+                    list == null -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp, color = T.accent)
+                    error != null -> Notice(error, Modifier.padding(Gap.l))
+                    list.isEmpty() -> Text("没有子目录", style = MaterialTheme.typography.bodyMedium.copy(color = T.muted), modifier = Modifier.align(Alignment.Center))
                     else -> LazyColumn(contentPadding = PaddingValues(vertical = Gap.xs)) {
-                        items(entries!!) { name ->
+                        items(list) { name ->
                             ListRow(
                                 name, leading = { IconTile(Icons.Rounded.Folder, size = 34.dp) },
                                 trailing = { Icon(Icons.Rounded.ChevronRight, null, tint = T.faint, modifier = Modifier.size(20.dp)) },
@@ -562,7 +575,7 @@ private fun DirPickerSheet(vm: V2ViewModel, onDismiss: () -> Unit, onPick: (Stri
                     }
                 }
             }
-            HorizontalDivider(color = T.outline)
+            Hairline()
             Row(Modifier.fillMaxWidth().padding(horizontal = Gap.l, vertical = Gap.m), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                 SecondaryButton("取消", onDismiss, Modifier.weight(1f))
                 PrimaryButton("在这里开始", { if (shown == home) confirmHome = true else shown?.let(onPick) }, Modifier.weight(1.5f), enabled = shown != null && err == null)
@@ -686,12 +699,12 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     StatusDot(tone, 6.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(5.dp))
+                    Text(label, style = MaterialTheme.typography.labelSmall.copy(color = T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             },
-        ) { IconButton(onSettings) { Icon(Icons.Rounded.Settings, "设置", tint = T.muted) } }
-        HorizontalDivider(color = T.outline)
+        ) { IconButton(onSettings) { Icon(Icons.Outlined.OutlinedSettings, "设置", tint = T.accent, modifier = Modifier.size(22.dp)) } }
+        Hairline()
         ConnBanner(conn)
 
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(start = Gap.l, end = Gap.l, top = Gap.s, bottom = Gap.l)) {
@@ -762,7 +775,7 @@ private fun Composer(
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().background(T.bg).navigationBarsPadding().padding(start = Gap.m, end = Gap.m, top = Gap.xs, bottom = Gap.m)) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surface).border(1.dp, T.outline, RoundedCornerShape(24.dp))
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(T.surface).border(0.5.dp, T.faint.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
                 .padding(start = Gap.l, end = Gap.s, top = 14.dp, bottom = Gap.s),
         ) {
             val style = MaterialTheme.typography.bodyLarge.copy(color = T.text)
@@ -793,9 +806,9 @@ private fun Composer(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     Box(
-                        Modifier.size(28.dp).clip(CircleShape).border(1.dp, T.outline, CircleShape).clickable { attachMenu = true },
+                        Modifier.size(30.dp).clip(CircleShape).background(T.surfaceAlt).clickable { attachMenu = true },
                         contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Rounded.Add, "添加图片", tint = T.muted, modifier = Modifier.size(18.dp)) }
+                    ) { Icon(Icons.Rounded.Add, "添加图片", tint = T.muted, modifier = Modifier.size(20.dp)) }
                     DropdownMenu(attachMenu, { attachMenu = false }, Modifier.background(T.surface).widthIn(min = 180.dp)) {
                         DropdownMenuItem(
                             { Text("从相册选择", style = MaterialTheme.typography.titleSmall) }, onClick = { attachMenu = false; onAttach(false) },
@@ -847,7 +860,7 @@ private fun Composer(
                 val canSend = (text.isNotBlank() || attachments.isNotEmpty()) && preparing == 0 && enabled
                 val showStop = busy && text.isBlank() && attachments.isEmpty()
                 Box(
-                    Modifier.size(36.dp).clip(CircleShape)
+                    Modifier.size(34.dp).clip(CircleShape)
                         .background(if (showStop) T.text else if (canSend) T.accent else T.surfaceAlt)
                         .clickable(enabled = showStop || canSend) { if (showStop) onStop() else if (onSend(text)) text = "" },
                     contentAlignment = Alignment.Center,
@@ -897,10 +910,10 @@ private fun ChatItem(vm: V2ViewModel, i: ChatItemEntity) {
             Column(Modifier.fillMaxWidth().padding(top = Gap.xl, bottom = Gap.xs), horizontalAlignment = Alignment.End) {
                 if (i.text.isNotEmpty()) Text(
                     i.text,
-                    style = MaterialTheme.typography.bodyLarge.copy(color = if (withdrawn) T.faint else T.text),
+                    style = MaterialTheme.typography.bodyLarge.copy(color = if (withdrawn) T.muted else T.onUserBubble, lineHeight = 23.sp),
                     modifier = Modifier.widthIn(max = maxW)
-                        .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp))
-                        .background(T.userBubble).padding(horizontal = 14.dp, vertical = 9.dp),
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
+                        .background(if (withdrawn) T.surfaceAlt else T.userBubble).padding(horizontal = 14.dp, vertical = 9.dp),
                 )
                 if (thumbs.isNotEmpty()) ImageGrid(thumbs, maxW, Modifier.padding(top = if (i.text.isEmpty()) 0.dp else 6.dp))
                 sendMeta(i)?.let { (label, tone) ->
@@ -924,12 +937,7 @@ private fun ChatItem(vm: V2ViewModel, i: ChatItemEntity) {
                 }
             }
         }
-        "text" -> MarkdownText(
-            markdown = i.text, modifier = Modifier.fillMaxWidth().padding(top = Gap.m, bottom = Gap.xs),
-            style = MaterialTheme.typography.bodyLarge.copy(color = T.text), fontSize = 15.5.sp, lineHeight = 25.sp,
-            linkColor = T.accent, isTextSelectable = true,
-            linkifyMask = 0, // 不自动把 README.md 这类文件名识别成网址；Markdown 里显式写的链接照常可点
-        )
+        "text" -> Markdown(i.text, Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, top = Gap.m, bottom = Gap.xs))
         "tool" -> ToolRow(i)
         "image" -> HistoryImages(listOf(i))
         "system" -> Notice(i.text, Modifier.padding(vertical = Gap.s))
@@ -990,26 +998,26 @@ private fun ToolRow(i: ChatItemEntity) {
     val err = j.optBoolean("isError")
     var open by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(12.dp)).background(T.surface)
-            .border(1.dp, T.outline, RoundedCornerShape(12.dp)).clickable { open = !open }.animateContentSize(),
+        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(12.dp)).background(T.surfaceAlt)
+            .clickable { open = !open }.animateContentSize(),
     ) {
-        Row(Modifier.heightIn(min = 40.dp).padding(start = Gap.m, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = 38.dp).padding(start = Gap.m, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(toolIcon(name), null, tint = T.muted, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(Gap.s))
             Text(name, style = MaterialTheme.typography.labelMedium.copy(color = T.text, fontWeight = FontWeight.SemiBold))
             Spacer(Modifier.width(Gap.s))
             Text(
-                toolSummary(name, j.opt("input")), fontFamily = Mono, fontSize = 12.sp, color = T.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                toolSummary(name, j.opt("input")), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal, color = T.muted),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(Gap.s))
             when {
-                !i.isFinal -> CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp, color = T.accent)
-                err -> Icon(Icons.Rounded.Close, "失败", tint = T.danger, modifier = Modifier.size(15.dp))
-                else -> Icon(Icons.Rounded.Check, "完成", tint = T.success, modifier = Modifier.size(15.dp))
+                !i.isFinal -> CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp, color = T.muted)
+                err -> Icon(Icons.Rounded.ErrorOutline, "失败", tint = T.danger, modifier = Modifier.size(16.dp))
+                else -> Icon(Icons.Rounded.CheckCircle, "完成", tint = T.success, modifier = Modifier.size(16.dp))
             }
-            Spacer(Modifier.width(Gap.xs))
-            Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = T.faint, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Rounded.KeyboardArrowDown, null, tint = T.faint, modifier = Modifier.size(18.dp).rotate(if (open) 180f else 0f))
         }
         if (open) Column(Modifier.padding(start = Gap.m, end = Gap.m, bottom = Gap.m), verticalArrangement = Arrangement.spacedBy(Gap.s)) {
             val input = j.opt("input")
@@ -1054,13 +1062,13 @@ private fun PermissionCard(vm: V2ViewModel, r: RequestEntity) {
     val buttons = remember { BringIntoViewRequester() }
     LaunchedEffect(denying) { if (denying) { delay(250); buttons.bringIntoView() } }
 
-    SectionCard(Modifier.padding(top = Gap.m, bottom = Gap.xs), border = T.accent.copy(alpha = 0.5f), spacing = Gap.m) {
+    SectionCard(Modifier.padding(top = Gap.m, bottom = Gap.xs), spacing = Gap.m) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconTile(toolIcon(tool), size = 36.dp)
+            IconTile(toolIcon(tool), tint = T.onAccent, bg = T.accent, size = 34.dp)
             Spacer(Modifier.width(Gap.m))
             Column(Modifier.weight(1f)) {
                 Text("Claude 想要${permissionTitle(tool)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
-                Text("$tool · 需要你确认", style = MaterialTheme.typography.bodySmall)
+                Text("$tool · 需要你确认", style = MaterialTheme.typography.labelSmall.copy(color = T.muted))
             }
         }
         if (invisible > 0) Notice("包含 $invisible 个不可见或易混淆字符，已用红色标出。请仔细核对。")
@@ -1070,7 +1078,7 @@ private fun PermissionCard(vm: V2ViewModel, r: RequestEntity) {
             CodeBlock(prettyJson(it), highlightInvisible = true, maxHeight = 120.dp)
         }
         desc?.let {
-            Text("Claude 的说明（未经验证）：$it", style = MaterialTheme.typography.bodySmall)
+            Text("Claude 的说明（未经验证）：$it", style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp))
         }
         if (denyOnly) Notice("内容超过 64 KB，无法完整显示，只能拒绝。", tone = Tone.Warn)
         AnimatedVisibility(denying) {
@@ -1100,7 +1108,7 @@ private fun PermissionCard(vm: V2ViewModel, r: RequestEntity) {
                         Spacer(Modifier.width(Gap.s))
                         Text(
                             rules.joinToString(), fontFamily = Mono, fontSize = 12.sp, color = T.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(T.code).padding(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                 }
@@ -1115,15 +1123,15 @@ private fun PermissionCard(vm: V2ViewModel, r: RequestEntity) {
     }
 }
 
-/** 提问卡片：单选或多选 + "其他"自由输入（7.3） */
+/** 提问卡片：单选或多选 + "其他"自由输入（7.3）；选项是 iOS 分组列表，选中项右侧打勾 */
 @Composable
 private fun QuestionCard(vm: V2ViewModel, r: RequestEntity) {
     val qs = remember(r.json) { JSONObject(r.json).optJSONArray("questions") ?: JSONArray() }
     val chosen = remember { mutableStateMapOf<String, Set<String>>() }
     val other = remember { mutableStateMapOf<String, String>() }
-    SectionCard(Modifier.padding(top = Gap.m, bottom = Gap.xs), border = T.accent.copy(alpha = 0.5f), spacing = Gap.m) {
+    SectionCard(Modifier.padding(top = Gap.m, bottom = Gap.xs), spacing = Gap.m) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconTile(Icons.Rounded.QuestionAnswer, size = 36.dp)
+            IconTile(Icons.Rounded.QuestionAnswer, tint = T.onAccent, bg = T.accent, size = 34.dp)
             Spacer(Modifier.width(Gap.m))
             Text("Claude 有问题想问你", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
         }
@@ -1132,27 +1140,31 @@ private fun QuestionCard(vm: V2ViewModel, r: RequestEntity) {
             val question = q.optString("question")
             val multi = q.optBoolean("multiSelect")
             Column(verticalArrangement = Arrangement.spacedBy(Gap.s)) {
-                Text(question, style = MaterialTheme.typography.bodyLarge)
+                Text(question, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp))
                 if (multi) Text("可多选", style = MaterialTheme.typography.labelSmall)
                 val opts = q.optJSONArray("options") ?: JSONArray()
-                for (k in 0 until opts.length()) {
-                    val o = opts.getJSONObject(k)
-                    val label = o.optString("label")
-                    val sel = label in chosen[question].orEmpty()
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (sel) T.accentSoft else T.surface)
-                            .border(if (sel) 1.5.dp else 1.dp, if (sel) T.accent else T.outline, RoundedCornerShape(12.dp))
-                            .clickable {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(T.bg)) {
+                    for (k in 0 until opts.length()) {
+                        val o = opts.getJSONObject(k)
+                        val label = o.optString("label")
+                        val sel = label in chosen[question].orEmpty()
+                        if (k > 0) HorizontalDivider(Modifier.padding(start = 14.dp), thickness = 0.5.dp, color = T.outline)
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
                                 val cur = chosen[question].orEmpty()
                                 chosen[question] = if (multi) (if (label in cur) cur - label else cur + label) else setOf(label)
                             }.padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(label, style = MaterialTheme.typography.titleSmall)
-                            o.optString("description").takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(label, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal))
+                                o.optString("description").takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp)) }
+                            }
+                            Spacer(Modifier.width(Gap.s))
+                            Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                                if (sel) Icon(Icons.Rounded.Check, "已选", tint = T.accent, modifier = Modifier.size(20.dp))
+                            }
                         }
-                        if (sel) Icon(Icons.Rounded.Check, null, tint = T.accent, modifier = Modifier.size(18.dp))
                     }
                 }
                 AppTextField(other[question] ?: "", { other[question] = it }, null, placeholder = "其他（自己写）")
@@ -1167,7 +1179,10 @@ private fun QuestionCard(vm: V2ViewModel, r: RequestEntity) {
                 answers.put(question, parts.joinToString(", "))
             }
             vm.answerQuestion(r, answers)
-        }, Modifier.fillMaxWidth(), compact = true)
+        }, Modifier.fillMaxWidth(), compact = true, enabled = qs.length() > 0 && (0 until qs.length()).all { i ->
+            val question = qs.getJSONObject(i).optString("question")
+            chosen[question].orEmpty().isNotEmpty() || !other[question].isNullOrBlank()
+        })
     }
 }
 
@@ -1235,7 +1250,7 @@ private fun SettingsReviewSheet(vm: V2ViewModel, review: SettingsReviewEntity) {
                     }
                 }
             }
-            HorizontalDivider(color = T.outline)
+            Hairline()
             Box(Modifier.fillMaxWidth().background(T.bg).padding(horizontal = Gap.l, vertical = Gap.m)) {
                 val n = accept.values.count { it }
                 PrimaryButton(if (n == 0) "都不信任，继续" else "信任 $n 个文件，继续", { vm.decideSettings(review, accept.toMap()) }, Modifier.fillMaxWidth())

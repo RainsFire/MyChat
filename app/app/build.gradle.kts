@@ -95,6 +95,10 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 
     implementation("com.github.jeziellago:compose-markdown:0.3.6")
+    // v2 聊天自己配 Markwon 主题（行内代码样式等），版本与 compose-markdown 带进来的一致
+    implementation("io.noties.markwon:core:4.6.2")
+    implementation("io.noties.markwon:ext-strikethrough:4.6.2")
+    implementation("io.noties.markwon:ext-tables:4.6.2")
 
     implementation("androidx.navigation:navigation-compose:2.7.7")
 
