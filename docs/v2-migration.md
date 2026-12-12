@@ -1,6 +1,6 @@
 # MyChat v1 → v2 迁移说明
 
-> 文档版本：与 `docs/v2-design.md` 第 4.2 版同步（2026-12-12，App 2.1.5）。日常运维见第 9 节。
+> 文档版本：与 `docs/v2-design.md` 第 4.3 版同步（2026-12-12，App 2.1.6）。日常运维见第 9 节。
 
 > 适用：线上正在运行 v1.5（`agent/agent.js` + 1.x App），准备换成 v2（`agent/v2/main.js` + 2.0 App）。
 > 预计停机 10～15 分钟。每一步都有验证方法，出问题可以按第 7 节回滚。
@@ -194,7 +194,7 @@ MYCHAT_API_BASE_URL=https://<接口地址> MYCHAT_MODEL=<模型名> node agent/v
 node agent/v2/main.js set-api-key     # 第三方接口的 key，同样存钥匙串
 ```
 
-使用第三方接口时，App 的模型列表只有 `MYCHAT_MODEL` 这一个。
+~~使用第三方接口时，App 的模型列表只有 `MYCHAT_MODEL` 这一个。~~ 有模型清单 `providers.json` 时以清单为准（见 9.6）；没有清单时仍按这两个变量。
 
 ### 9.2 发布 App 新版本（应用内更新）
 
@@ -230,3 +230,20 @@ launchctl kickstart -k gui/$(id -u)/com.mychat.agent.v2     # SIT：com.mychat.a
 ```
 
 重启会打断正在执行的会话：先看日志 `~/.mychat/logs/agent.log` 里会话是否已经 `RUNNING -> IDLE`。
+
+### 9.6 接入更多模型（Gemini、GPT 等，2026-12-12）
+
+```bash
+# 1. 存 key（从标准输入读，不出现在命令行）；SIT 前面加 MYCHAT_ENV=sit
+node agent/v2/main.js set-key gemini-api-key
+# 2. 安装本机网关（LiteLLM，锁定版本）并生成模型清单 <数据目录>/providers.json（已存在则不覆盖）
+agent/scripts/setup-gateway.sh prod        # SIT 用 sit
+```
+
+- 安装默认从清华镜像直连下载（约 40 秒；经代理要半小时以上），LiteLLM 本体会按官方 PyPI 的 sha256 核对。要直接用官方 PyPI：`MIRROR= agent/scripts/setup-gateway.sh prod`。
+- 当前 Gemini key 是免费层：只有 Flash 系列能用，较慢，输入内容可能被 Google 用于改进产品（见设计文档 4.10）。换付费 key 后可以在清单里加 Pro 模型。
+- 本机切换模型：`node agent/v2/main.js session-model <sid> <模型 id>`；新建时指定：`session-new … --model <模型 id>`。
+- 之后增删模型直接改 `providers.json`，**不用重启 Agent**，App 里重新打开模型菜单就能看到。格式见设计文档 4.10。
+- 加 GPT：`set-key openai-api-key`，然后在 `gateway` 的 `models` 里加一项 `{"id": "gpt-…", "name": "…", "vision": true, "upstream": "openai/gpt-…", "upstreamKey": "openai-api-key"}`。
+- 兼容 Anthropic 格式的中转站不需要网关：加一个带 `baseUrl` 和 `keyName` 的 provider 即可（key 用 `set-key <名字>-api-key` 存）。
+- 排查：网关日志 `<数据目录>/gateway/litellm.log`；Agent 日志里搜 `[GATEWAY]`。

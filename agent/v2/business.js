@@ -9,6 +9,8 @@ const { SessionManager } = require('./sessions');
 const { PathGuard } = require('./pathguard');
 const { SettingsTrust } = require('./settings-trust');
 const { UpdateServer } = require('./update');
+const { ProviderRegistry } = require('./providers');
+const { GatewayManager } = require('./gateway');
 
 /**
  * @param {import('./daemon').AgentDaemon} daemon
@@ -20,6 +22,8 @@ const { UpdateServer } = require('./update');
  * @param {string[]} [opts.extraDeny] 自定义拒绝项（SEC-14）
  * @param {string} [opts.baseUrl] 第三方兼容接口
  * @param {string} [opts.defaultModel]
+ * @param {(keyName: string) => string|null} [opts.getKey] 按名字从钥匙串取 key（多模型接口，4.10）；假 SDK 模式返回 null
+ * @param {number} [opts.gatewayPort] 本机模型网关端口
  */
 function attachBusiness(daemon, opts) {
   const { db, channel, clock, log } = daemon;
@@ -30,7 +34,20 @@ function attachBusiness(daemon, opts) {
     onPendingChange: (sid, n) => sessions && sessions.onPendingChange(sid, n),
   });
   const settings = new SettingsTrust({ db, channel, home: opts.home, clock, log });
+  const dataDir = daemon.opts.dataDir;
+  const registry = new ProviderRegistry({
+    file: dataDir ? path.join(dataDir, 'providers.json') : null,
+    fallback: { baseUrl: opts.baseUrl || null, model: opts.defaultModel || null, keyName: 'anthropic-api-key' },
+    log,
+  });
+  const gateway = dataDir && opts.getKey ? new GatewayManager({ registry, getKey: opts.getKey, dataDir, port: opts.gatewayPort, log }) : null;
+  if (gateway) {
+    const stop = daemon.stop.bind(daemon);
+    daemon.stop = () => { gateway.stop(); stop(); };
+  }
   sessions = new SessionManager({
+    registry, gateway,
+    getKey: opts.getKey,
     db, channel, broker, clock, log,
     sdk: opts.sdk,
     getApiKey: opts.getApiKey,

@@ -9,6 +9,7 @@
  *   node agent/v2/main.js rotate-identity 更换 Mac 身份密钥，所有设备需要重新配对
  *   node agent/v2/main.js status          查看连接状态
  *   node agent/v2/main.js set-api-key     从标准输入读取 Anthropic API key，存入钥匙串
+ *   node agent/v2/main.js set-key <名字>  从标准输入读取其他接口的 key（如 gemini-api-key、openai-api-key），存入钥匙串（4.10）
  *   node agent/v2/main.js set-relay-password  从标准输入读取 relay 密码，存入钥匙串
  *   node agent/v2/main.js install-service [--force]  开机自启（launchd），plist 里不含密码
  *   node agent/v2/main.js uninstall-service          取消开机自启
@@ -111,6 +112,13 @@ async function runDaemon(cfg) {
       attachBusiness(d, {
         sdk,
         getApiKey: () => (fake ? null : apiKey), // 假 SDK 模式拒绝读取 API key（9.1）
+        // 多模型接口（4.10）：按 providers.json 里的 keyName 取 key；假 SDK 模式一律不给
+        getKey: (name) => {
+          if (fake) return null;
+          if (name === API_KEY_NAME) return apiKey;
+          return cfg.keystore.get(name)?.toString('utf8') || null;
+        },
+        gatewayPort: Number(process.env.MYCHAT_GATEWAY_PORT) || (cfg.env === 'production' ? 4000 : 4001),
         extraDeny: (process.env.MYCHAT_EXTRA_DENY || '').split(',').map((x) => x.trim()).filter(Boolean),
         baseUrl: cfg.apiBaseUrl,
         defaultModel: cfg.model,
@@ -204,6 +212,17 @@ async function main() {
       console.log(`已保存（…${key.slice(-4)}）。重启 Agent 后生效。`);
       return undefined;
     }
+    case 'set-key': {
+      // 多模型接口的 key（4.10）：名字须以 -api-key 结尾，避免覆盖 relay 密码、Mac 身份等条目
+      const name = process.argv[3] || '';
+      if (!/^[a-z0-9-]+-api-key$/.test(name) || name === API_KEY_NAME) throw new Error('用法：set-key <名字>，名字以 -api-key 结尾，如 gemini-api-key（Anthropic / GLM 的 key 用 set-api-key）');
+      if (process.stdin.isTTY) console.log(`粘贴 ${name} 后按回车，再按 Ctrl-D：`);
+      const key = await readStdin();
+      if (!/^[A-Za-z0-9._\-]{20,}$/.test(key)) throw new Error('格式不对：应为 20 位以上的字母、数字、. _ -');
+      cfg.keystore.set(name, Buffer.from(key, 'utf8'));
+      console.log(`已保存 ${name}（…${key.slice(-4)}）。下次会话启动时生效（网关会自动重启）。`);
+      return undefined;
+    }
     case 'set-relay-password': {
       if (process.stdin.isTTY) console.log('输入 relay 密码后按回车，再按 Ctrl-D：');
       const pw = await readStdin();
@@ -238,18 +257,24 @@ async function main() {
       return undefined;
     }
     // 本机指挥会话（手机上实时可见）：
-    //   session-new <cwd> [mode] [title]   → 打印 sid
+    //   session-new <cwd> [mode] [title] [--model <id>]  → 打印 sid
     //   say <sid>                          → 消息正文从 stdin 读
     //   session-status <sid>               → JSON
+    //   session-model <sid> <model>        → 切换模型，打印实际生效的模型
     case 'session-new': {
-      const [, , cwd, mode, ...title] = process.argv.slice(1);
-      return simple(cfg, { cmd: 'session-new', cwd: path.resolve(cwd || '.'), mode: mode || 'default', title: title.join(' ') || null }, (ev) => console.log(ev.sid));
+      const argv = process.argv.slice(1);
+      const mi = argv.indexOf('--model');
+      const model = mi >= 0 ? argv.splice(mi, 2)[1] : null;
+      const [, , cwd, mode, ...title] = argv;
+      return simple(cfg, { cmd: 'session-new', cwd: path.resolve(cwd || '.'), mode: mode || 'default', title: title.join(' ') || null, ...(model ? { model } : {}) }, (ev) => console.log(ev.sid));
     }
     case 'say': {
       const chunks = [];
       for await (const c of process.stdin) chunks.push(c);
       return simple(cfg, { cmd: 'say', sid: arg, text: Buffer.concat(chunks).toString('utf8').trim() }, (ev) => console.log(ev.cid));
     }
+    case 'session-model':
+      return simple(cfg, { cmd: 'session-model', sid: arg, model: process.argv[4] || '' }, (ev) => console.log(ev.model));
     case 'session-status':
       return simple(cfg, { cmd: 'session-status', sid: arg }, (ev) => { const { event, ...rest } = ev; console.log(JSON.stringify(rest)); });
     case 'status':

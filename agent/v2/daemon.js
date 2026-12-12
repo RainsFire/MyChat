@@ -225,12 +225,14 @@ class AgentDaemon {
         return;
       }
       case 'session-new':
+      case 'session-model':
       case 'say':
       case 'session-status': {
         const s = this.business?.sessions;
         if (!s) return conn.send({ event: 'error', message: '业务层未启动' });
         try {
-          if (cmd.cmd === 'session-new') conn.send({ event: 'done', sid: s.localCreate({ cwd: cmd.cwd, mode: cmd.mode, title: cmd.title }) });
+          if (cmd.cmd === 'session-new') conn.send({ event: 'done', sid: s.localCreate({ cwd: cmd.cwd, mode: cmd.mode, title: cmd.title, model: cmd.model }) });
+          else if (cmd.cmd === 'session-model') conn.send({ event: 'done', model: s.localSetModel({ sid: String(cmd.sid || ''), model: String(cmd.model || '') }) });
           else if (cmd.cmd === 'say') {
             const cid = s.localSay({ sid: String(cmd.sid || ''), text: cmd.text });
             this.log.info(`[CONTROL] 本机发消息到会话 ${String(cmd.sid).slice(0, 8)}（${cmd.text.length} 字）`);

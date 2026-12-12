@@ -212,9 +212,16 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
     fun setMode(mode: String, approvePending: Boolean = false) = currentSid.value?.let { repo.setMode(it, mode, approvePending) }
     fun setModel(model: String) = currentSid.value?.let { repo.setModel(it, model) }
 
-    suspend fun models(): List<Pair<String, String>> = runCatching {
+    /** 模型清单（4.10）：id → 显示名、是否识图。拉取过一次后缓存，模型标签和识图提示用它 */
+    val modelInfo = MutableStateFlow<Map<String, ModelInfo>>(emptyMap())
+
+    suspend fun models(): List<ModelInfo> = runCatching {
         val a = repo.modelList().optJSONArray("models") ?: JSONArray()
-        (0 until a.length()).map { a.getJSONObject(it).let { m -> m.getString("value") to m.optString("displayName", m.getString("value")) } }
+        (0 until a.length()).map {
+            a.getJSONObject(it).let { m ->
+                ModelInfo(m.getString("value"), m.optString("displayName", m.getString("value")), if (m.has("vision")) m.optBoolean("vision") else null)
+            }
+        }.also { list -> modelInfo.value = list.associateBy { it.id } }
     }.getOrDefault(emptyList())
 
     suspend fun settingsInfo(): JSONObject? = runCatching { repo.settingsInfo() }.getOrNull()
@@ -239,3 +246,6 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
 
     fun requestsFor(sid: String?): Flow<List<RequestEntity>> = dao.pendingRequestsFlow().map { l -> l.filter { it.sid == sid } }
 }
+
+/** 可选模型：vision 为 null 表示 Agent 没说明（官方接口） */
+data class ModelInfo(val id: String, val name: String, val vision: Boolean?)

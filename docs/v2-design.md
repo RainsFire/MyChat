@@ -3,7 +3,7 @@
 > 状态：**已定稿（第 3 版，评审通过）**。已经过一次自审（第 2 版）和三路独立审核（安全、一致性、可行性，第 3 版），评审记录见第十部分。
 > 分支：`v2`（从 `v1` 拉出；`v1` 继续维护线上 v1.5）
 > SDK 基准版本：`@anthropic-ai/claude-agent-sdk@0.3.331`（2026-11-23 发布，锁定精确版本）
-> **文档版本：第 4.2 版（2026-12-12），与 `v2` 分支代码同步；对应 App 2.1.5（versionCode 8）。** 文档与代码在同一个提交里修改，用 `git log -- docs/v2-design.md` 可以查到每一版对应的代码；修订记录见文末"第十二部分"。
+> **文档版本：第 4.3 版（2026-12-12），与 `v2` 分支代码同步；对应 App 2.1.6（versionCode 9）。** 文档与代码在同一个提交里修改，用 `git log -- docs/v2-design.md` 可以查到每一版对应的代码；修订记录见文末"第十二部分"。
 > 第 4 版的改动以"（2026-12-12）"标注；被取代的内容用删除线保留，便于对照。
 > **初次阅读？** 先看 [学习指南 `v2-guide.md`](./v2-guide.md)：它介绍理解本文档所需的前置知识（架构、密码学、可靠通信、状态机、安全、SDK、Android、测试），并解释每个设计决定背后的原因。
 
@@ -17,7 +17,7 @@
 
 | # | 决策 | 结论 |
 |---|---|---|
-| D1 | Mac 端如何调用 Claude | **Claude Agent SDK**，使用 **API key** 认证。（2026-12-12）也可接入**兼容 Anthropic API 的第三方接口**：Agent 配置 `baseUrl` 后通过 `ANTHROPIC_BASE_URL` 传给 SDK，所有模型档位（含后台小模型）都映射到配置的模型；当前使用 coding plan 的 `glm-5.3`（不支持图片） |
+| D1 | Mac 端如何调用 Claude | **Claude Agent SDK**，使用 **API key** 认证。（2026-12-12）也可接入**兼容 Anthropic API 的第三方接口**：Agent 配置 `baseUrl` 后通过 `ANTHROPIC_BASE_URL` 传给 SDK，所有模型档位（含后台小模型）都映射到配置的模型；当前使用 coding plan 的 `glm-5.3`（不支持图片）。（2026-12-12，D21）改为按模型清单可同时接多个接口 |
 | D2 | 发布节奏 | **分批**：v2.0 → v2.1 → v2.2，每批可独立发布 |
 | D3 | 兼容性 | App 与 Agent **一起升级**，v2 Agent 不支持 1.x APK，但要能给旧 App 回升级提示（见 3.7） |
 | D4 | 分支 | 新建 `v2` 分支开发，`v1` 保持维护 |
@@ -25,7 +25,7 @@
 | D6 | 语音输入 | **Android 系统自带语音识别**（SpeechRecognizer） |
 | D7 | 允许访问的根目录 | **整个主目录 `~/`**，敏感路径强制拒绝（见 3.8） |
 | D8 | 单日费用上限 | ~~$5，可配置~~ **已移除**（2026-12-12：改用包月的 coding plan 接口，SDK 按 Claude 价格估算的费用没有意义） |
-| D9 | 默认模型 | **`claude-opus-5-5`**，可在 App 中切换。（2026-12-12）配置了第三方接口时，默认且唯一可选的是配置的模型（`model_list` 只返回它） |
+| D9 | 默认模型 | **`claude-opus-5-5`**，可在 App 中切换。（2026-12-12）~~配置了第三方接口时，默认且唯一可选的是配置的模型（`model_list` 只返回它）~~ → 有模型清单时（D21），可选模型和默认模型都来自清单 |
 | D10 | 测试费用 | **所有自动化测试都不调用真实 API**（假 SDK，见 9.1）。（2026-12-12）接入包月接口后，**允许用真实 SDK 做探测和端到端验证**（脚本不进仓库，用 SIT 环境的 key） |
 | D11 | relay 改动 | **允许最小改动**：只在转发白名单里加 4 种握手/配对消息类型，传输方式不变（见 3.7） |
 | D12 | Claude Code 设置文件 | **首次使用时确认**：项目和用户设置文件里的放行规则、hooks、MCP 服务器，首次遇到或内容变化时推到手机确认（见 3.10） |
@@ -36,6 +36,7 @@
 | D17 | 身份密钥算法 | Mac 和手机统一用 **P-256 ECDSA**（Android 9 不支持 Ed25519，见 3.2） |
 | D18 | MCP 服务器（2026-12-12） | Agent 级配置 `<数据目录>/mcp.json`，所有会话共享；首个是浏览器自动化（Playwright MCP），程序装在数据目录之外（见 4.7） |
 | D19 | App 更新（2026-12-12） | **由 Mac 发布、经端到端加密通道分发**，不依赖应用商店和外部下载地址（见 4.9） |
+| D21 | 多模型接口（2026-12-12） | **模型清单 `<数据目录>/providers.json`**：兼容 Anthropic 格式的接口（官方、GLM 中转）直连；不兼容的（Gemini，以后的 GPT 等）经 Agent 托管的**本机 LiteLLM 网关**翻译。每个会话独立选模型；第三方接口换模型时重启会话并接着原对话（见 4.10） |
 | D20 | Mac 本机指挥会话（2026-12-12） | 控制套接字提供新建会话、发消息、查状态命令，供 Mac 上的 Claude 指挥模型执行任务；**消息在手机上实时可见**，用户可随时插话或停止（见 4.8） |
 
 ### 1.3 不做的功能
@@ -407,8 +408,9 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 
 | 命令行 | 控制命令 | 说明 |
 |---|---|---|
-| `session-new <cwd> [mode] [title]` | `session-new {cwd, mode, title}` | 与 `session_create` 同样的校验；推送带会话信息的 `session_created`，手机列表直接出现；打印 sid |
+| `session-new <cwd> [mode] [title] [--model <id>]` | `session-new {cwd, mode, title, model}` | 与 `session_create` 同样的校验（`--model` 为 2026-12-12 新增，用于让指定模型做任务或评测）；推送带会话信息的 `session_created`，手机列表直接出现；打印 sid |
 | `say <sid>`（正文从 stdin 读） | `say {sid, text}` | 先推送持久事件 `user_echo {sid, cid, text, origin: 'mac'}`，再按手机消息同样的流程入队；App 把它显示成已送达的用户消息 |
+| `session-model <sid> <id>`（2026-12-12） | `session-model {sid, model}` | 切换模型，同手机的 `set_model`；打印实际生效的模型 |
 | `session-status <sid>` | `session-status {sid}` | 返回 `{state, busy, turnState, queued, pendingApprovals, mode, model, cwd, sdkSessionId}`，用于轮询"做完没有" |
 
 约定：Mac 上的 Claude 发出的消息以 `[Claude]` 开头。用途：拆分任务交给接口模型执行、做能力评测（判分脚本放在模型看不到的地方，以检查结果为准，不采信模型的自我汇报）。
@@ -433,6 +435,50 @@ Mac：main.js publish-apk <apk>          App
 - **错误**：`update_not_found`（没有发布）、`update_changed`（下载中途发布了新版本）→ 下载终止，重新检查；其他错误按块重试。
 - **App 端**：只接受同包名、版本号更高的发布；新发布会丢弃旧的下载。安装前再核对包名和版本；没有"安装未知应用"权限时先跳到系统设置，授权返回后自动继续安装。后台时弹通知。
 - **体积**：正式版开启 R8 混淆压缩和资源压缩（APK 约 45 MB → 约 4 MB）；relay 链路实测约 190 KB/s。
+
+### 4.10 多模型接口（2026-12-12，D21）
+
+```
+ 会话（模型 = gemini-3.1-pro-preview）
+   │ ANTHROPIC_BASE_URL=http://127.0.0.1:4000，ANTHROPIC_API_KEY=<网关主密钥>
+   ▼
+ Claude Code（SDK）──Anthropic 格式──► LiteLLM 网关（Agent 子进程，只听 127.0.0.1）
+                                          │ 上游 key 从钥匙串经环境变量传入
+                                          ▼
+                                       Gemini API（经系统代理）
+ 会话（模型 = glm-5.3）──Anthropic 格式──► GLM 中转（直连，https）
+```
+
+- **模型清单** `<数据目录>/providers.json`（`ProviderRegistry`，`agent/v2/providers.js`）：
+  ```json
+  { "default": "glm-5.3",
+    "providers": [
+      { "id": "glm", "name": "GLM", "baseUrl": "https://…", "keyName": "anthropic-api-key",
+        "models": [{ "id": "glm-5.3", "name": "GLM 5.3", "vision": false }] },
+      { "id": "gateway", "name": "本机网关", "gateway": true,
+        "models": [{ "id": "gemini-3.1-pro-preview", "name": "Gemini 3.1 Pro", "vision": true,
+                     "upstream": "gemini/gemini-3.1-pro-preview", "upstreamKey": "gemini-api-key" }] } ] }
+  ```
+  - 每次用到时检查文件修改时间，改了立即生效，不用重启 Agent；内容有误时记日志、沿用上一次的好配置；没有文件时退回旧配置（`MYCHAT_API_BASE_URL` + `MYCHAT_MODEL`，或官方 API）。
+  - 校验：直连接口的 `baseUrl` 必须 `https://`（本机 `http://127.0.0.1` 例外）；`keyName` / `upstreamKey` 只能是钥匙串条目名（小写字母数字和 `-`），**清单里不出现 key 本身**；模型 id 全局唯一；网关模型必须有 `upstream`（LiteLLM 模型名，如 `gemini/…`、`openai/…`）。
+  - 加新接口：兼容 Anthropic 格式的加一个直连 provider；不兼容的在 `gateway` 下加模型，并用 `main.js set-key <名字>-api-key` 存 key。**不用改代码**。
+- **会话连接**：会话启动时按模型找接口，设置 `ANTHROPIC_BASE_URL`、`ANTHROPIC_API_KEY` 和各档位模型映射（后台小模型调用也用同一个模型）。官方接口不设 `ANTHROPIC_BASE_URL`（也不继承外部环境里的）。
+  - 切换模型：官方接口直接 `setModel()`；**第三方接口（含网关）一律重启会话**（空闲时立即，执行中等本轮结束），用 `resume` 接着原对话。原因：启动时把各档位（含后台小模型）都映射成了当时的模型，跨接口还要换地址和 key，`setModel()` 换不掉——~~同一接口内直接 `setModel()`~~（2026-12-12 实测：只 `setModel()` 时后台请求仍发给旧模型）。
+  - 实测（SIT）：Gemini → GLM → Gemini 来回切换，对话历史（含另一个模型读图得到的结果）都能接上，工具调用正常。
+  - 网关模型设置 `DISABLE_PROMPT_CACHING=1`：Claude Code 的提示缓存标记会被 LiteLLM 翻译成 Gemini 的上下文缓存，免费层这项额度为 0，直接 429。
+  - 清单里没有的模型（如旧会话存的 `claude-*`）换成默认模型。
+  - 网关模型启动失败（网关没装 / 起不来）：这条消息被拒并推送 `error {code: 'gateway_unavailable'}`，会话回到 CLOSED，可换模型后重发。
+- **本机网关**（`GatewayManager`，`agent/v2/gateway.js`）：
+  - 程序：LiteLLM（锁定 1.112.2：选发布满 7 天、未撤回的版本，LiteLLM 出过 PyPI 投毒事件），默认从清华镜像下载、本体按官方 PyPI 的 sha256 核对，装在 `~/.mychat-tools/litellm` 的独立虚拟环境，由 `agent/scripts/setup-gateway.sh [prod|sit]` 安装并生成清单。
+  - 按需启动：第一次有会话用网关模型时才启动，等就绪（约几秒）后再启动会话；清单里网关模型变化时重启；没有网关模型时停止；进程意外退出后退避重启（1 秒起，最长 60 秒）；Agent 退出时一起停止。
+  - 端口：生产 4000、SIT 4001（`MYCHAT_GATEWAY_PORT` 可改），只监听 127.0.0.1。
+  - 鉴权：主密钥在 Agent 启动时随机生成（只在内存里），经环境变量交给 LiteLLM 和会话，本机其他程序不能蹭用；**网关重启时不换**，已在运行的会话不受影响。就绪检查用主密钥访问 `/v1/models`，端口上若是别的进程会鉴权失败，不会误判。
+  - 上游 key：从钥匙串读出，只经环境变量（`MYCHAT_UPSTREAM_<名字>`）传给 LiteLLM；配置文件 `<数据目录>/gateway/litellm.yaml`（0600）里只写 `os.environ/…` 引用。日志在同目录 `litellm.log`。
+  - 残留进程：pid 写在 `gateway/litellm.pid`；Agent 被强杀后再启动时，先确认该 pid 是 litellm 再结束它，避免占着端口。
+  - 网络：LiteLLM 用 macOS 系统代理（同 3.8 的 sysproxy）。
+- **Gemini（2026-12-12）**：当前 key 是**免费层**——Pro 系列和 Gemini 4 额度为 0（429），2.5 系列不再对新用户开放（404）；清单只放实测可用的 3.8 Flash、3.6 Flash、3.5 Flash Lite。免费层限额低、响应慢（一轮简单对话约 1 分钟），且按 Google 条款**输入内容可能被用于改进其产品**，不要用于敏感代码。实测识图正确（Read 读图、用户消息里的图片两条路径）。
+- **本机命令**：`session-new … --model <id>` 指定模型；`session-model <sid> <id>` 切换模型（同手机的 `set_model`）。
+- **App**：模型菜单显示名字和"可识图 / 仅文字"；模型标签显示名字；当前模型不识图时，选了图片会提示切换。
 
 ## 第五部分：协议 v2
 
@@ -541,7 +587,7 @@ Mac：main.js publish-apk <apk>          App
 | `request_cancelled` | `reqId, reason` | 2.0 | `timeout \| interrupted \| already_resolved \| agent_restarted \| session_closed` |
 | `turn_complete` | `sid, turnId, cids[], outcome, reason?` | 2.0 | `outcome` 见下；~~`costUsd, dayCostUsd`~~ 随 D8 移除 |
 | `status` | `sid, state, mode, model, busy, turnState, queued, pendingApprovals, sandboxed` | 2.0 | `state` 为会话状态（11.4）；`turnState` 为单轮状态（11.5），（2026-12-12）单轮状态变化时也推送，App 顶栏据此显示"思考中 / 正在回复 / 正在执行工具"；`sandboxed`：当前 query 是否在沙盒里（2026-12-12） |
-| `model_list_result` | `cid, models[], default` | 2.0 | |
+| `model_list_result` | `cid, models[], default` | 2.0 | （2026-12-12）有模型清单时每项另带 `vision`（是否识图）、`provider`（接口 id） |
 | `session_list_result` | `cid, sessions[]` | 2.0 | |
 | `session_created` | `cid, sid, session` | 2.0 | （2026-12-12）带上会话信息（同 `session_list_result` 的条目），Mac 上新建的会话手机能直接显示；Mac 本机新建时 `cid` 为 null |
 | `user_echo` | `sid, cid, text, origin` | 2.1.2 | （2026-12-12）Mac 本机发出的消息（4.8），App 补一条已送达的用户消息；同一 cid 只显示一次 |
@@ -642,6 +688,7 @@ Mac：main.js publish-apk <apk>          App
 | 通知 | 2.0 | 审批和提问可以在通知栏直接操作（见 3.11） |
 | 会话列表 | 2.1 | 标题、目录、最后活跃时间；新建会话；（2026-12-12）长按 → 删除（二次确认）；顶部显示更新卡片 |
 | 应用内更新卡片 | 2.1.0 | 可以更新 / 下载中（进度、暂停）/ 校验中 / 安装 / 失败重试；会话列表顶部与设置页（4.9） |
+| 模型菜单 | 2.1.6 | （2026-12-12，D21）显示模型名字和"可识图 / 仅文字"；模型标签显示名字（原先显示 id）；当前模型不识图时选了图片，输入框上方提示切换模型 |
 | 外观 | 2.1.4 | （2026-12-12）设置页可选跟随系统（默认）/ 浅色 / 深色，存本机、立即生效；状态栏和导航栏图标颜色跟随 App 的深浅 |
 | 视觉风格 | 2.1.0 | （2026-12-12）参照 iOS：系统色（浅色 `#007AFF`、深色 `#0A84FF`）、0.5dp 分隔线、分组列表、居中标题栏、用户气泡蓝底白字；Markdown 用 Markwon 渲染（行内代码只用等宽字体和颜色，不加背景）；表格用 Compose 原生绘制：列宽按内容（上限 220dp）、同行等高、宽表可左右滑动（2.1.5；~~Markwon 表格插件~~ 在自定义行高下单元格文字重叠） |
 | 工具卡片、diff、代码高亮 | 2.2 | |
@@ -1197,6 +1244,7 @@ stateDiagram-v2
     STARTING --> IDLE: initializationResult() 完成且 accountInfo 校验通过
     STARTING --> CRASHED: 启动失败
     STARTING --> FAILED: accountInfo 校验失败（认证来源不是 API key）
+    STARTING --> CLOSED: 模型接口连不上（网关没装 / 起不来，2026-12-12，4.10）；本条消息被拒，不计崩溃
     IDLE --> RUNNING: 队列中有消息，送入 SDK
     RUNNING --> IDLE: 本轮 result，且队列为空
     RUNNING --> RUNNING: 本轮 result，队列非空，送入下一条
@@ -1461,6 +1509,7 @@ stateDiagram-v2
 | SM-31 | 会话 | 执行中设置文件变化 | interrupt → CLOSING → SETTINGS_PENDING | 2.0 | 自动 |
 | SM-32 | 会话 | CLOSED 状态收到 SDK 的 result（非法事件） | 写警告，状态不变 | 2.0 | 自动 |
 | SM-33 | 会话 | 在 RUNNING / STARTING / CRASHED / FAILED 状态下删除 | 行为符合 11.4 的表 | 2.1 | 自动 |
+| SM-34 | 会话 | 网关模型但网关不可用（2026-12-12） | STARTING → CLOSED；消息 rejected；推送 `gateway_unavailable`；换模型后可重发 | 2.1 | 自动 |
 | SM-34 | 单轮执行 | 每种终态都发 turn_complete | outcome 正确；rejected 和 cancelled 费用为 0 且没有 turn_start | 2.0 | 自动 |
 | SM-35 | 单轮执行 | 第一个事件就是工具调用，随后报错 | SUBMITTED → TOOL_RUNNING → ERRORED | 2.0 | 自动 |
 | SM-36 | 单轮执行 | 审批 30 分钟超时 | AWAITING_USER → STREAMING，本轮继续 | 2.0 | 自动 |
@@ -1505,3 +1554,4 @@ stateDiagram-v2
 | 第 4 版 | 2026-12-12 | 2.1.3（6） | 第三方接口（D1、D9）；"全部放行"由 Agent 实现（4.3、DV-10）；"总是允许"合并（DV-11）；苹果风格界面、流式滚动优化、会话删除（7.3）；应用内更新与 R8（D19、4.9）；浏览器 MCP（D18、4.7）；Mac 本机指挥会话（D20、4.8）；"全部放行"强制沙盒与系统代理（D13、3.8、DV-12、DV-15）；残余风险补充（3.14）；清理费用相关的协议、状态机和用例 |
 | 第 4.1 版 | 2026-12-12 | 2.1.4（7） | 外观设置：跟随系统 / 浅色 / 深色（7.2、7.3、UI-08） |
 | 第 4.2 版 | 2026-12-12 | 2.1.5（8） | 长回复渲染：滚到底部、Markdown 分块与后台解析、表格原生绘制（7.3、UI-09） |
+| 第 4.3 版 | 2026-12-12 | 2.1.6（9） | 多模型接口：模型清单 + 本机 LiteLLM 网关，接入 Gemini（D21、4.10、SM-34）；本机命令 `--model` / `session-model`（4.8）；App 模型菜单（7.3） |

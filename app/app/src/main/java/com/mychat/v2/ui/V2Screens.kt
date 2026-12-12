@@ -709,6 +709,9 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
     val lastIsStreamingText = items.lastOrNull()?.let { it.kind == "text" && !it.isFinal } == true
 
     val attachments by vm.attachments.collectAsState()
+    val modelInfo by vm.modelInfo.collectAsState()
+    // 进入会话先拉一次模型清单：模型标签显示名字、选图时能提示当前模型不识图
+    LaunchedEffect(conn.state == ConnState.CONNECTED) { if (conn.state == ConnState.CONNECTED && modelInfo.isEmpty()) vm.models() }
     val preparing by vm.preparing.collectAsState()
     val ctx = LocalContext.current
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Images.MAX_COUNT)) { vm.addImages(it) }
@@ -784,7 +787,7 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
             onSend = { vm.send(it) }, onStop = { vm.interrupt(false) },
             attachments = attachments, preparing = preparing, onAttach = onAttach, onRemove = vm::removeImage,
             onMode = { if (it == "bypassPermissions") confirmBypass = true else vm.setMode(it) },
-            loadModels = { vm.models() }, onModel = { vm.setModel(it) },
+            loadModels = { vm.models() }, onModel = { vm.setModel(it) }, modelInfo = modelInfo,
         )
     }
 
@@ -827,13 +830,13 @@ private fun EmptyChat(cwd: String?) {
 private fun Composer(
     mode: String, model: String?, busy: Boolean, enabled: Boolean,
     onSend: (String) -> Boolean, onStop: () -> Unit, onMode: (String) -> Unit,
-    loadModels: suspend () -> List<Pair<String, String>>, onModel: (String) -> Unit,
+    loadModels: suspend () -> List<ModelInfo>, onModel: (String) -> Unit, modelInfo: Map<String, ModelInfo>,
     attachments: List<Images.Prepared>, preparing: Int, onAttach: (camera: Boolean) -> Unit, onRemove: (Int) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
     var modeMenu by remember { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
-    var models by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    var models by remember { mutableStateOf<List<ModelInfo>?>(null) }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().background(T.bg).navigationBarsPadding().padding(start = Gap.m, end = Gap.m, top = Gap.xs, bottom = Gap.m)) {
         Column(
@@ -841,6 +844,12 @@ private fun Composer(
                 .padding(start = Gap.l, end = Gap.s, top = 14.dp, bottom = Gap.s),
         ) {
             val style = MaterialTheme.typography.bodyLarge.copy(color = T.text)
+            if ((attachments.isNotEmpty() || preparing > 0) && modelInfo[model]?.vision == false) {
+                Text(
+                    "当前模型不能识别图片，发送前请切换到标有「可识图」的模型",
+                    style = MaterialTheme.typography.bodySmall, color = T.danger, modifier = Modifier.padding(bottom = Gap.s),
+                )
+            }
             if (attachments.isNotEmpty() || preparing > 0) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = Gap.m), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                     attachments.forEachIndexed { idx, a ->
@@ -908,14 +917,20 @@ private fun Composer(
                 Spacer(Modifier.width(6.dp))
                 Box {
                     Pill(
-                        prettyModel(model), onClick = { scope.launch { models = loadModels() } },
+                        modelInfo[model]?.name ?: prettyModel(model), onClick = { scope.launch { models = loadModels() } },
                         trailing = { Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = T.muted) },
                     )
                     DropdownMenu(models != null, { models = null }, Modifier.background(T.surface).widthIn(min = 200.dp)) {
-                        models?.forEach { (v, label) ->
+                        models?.forEach { m ->
                             DropdownMenuItem(
-                                { Text(label, style = MaterialTheme.typography.titleSmall) }, onClick = { models = null; onModel(v) },
-                                trailingIcon = { if (v == model) Icon(Icons.Rounded.Check, null, tint = T.accent, modifier = Modifier.size(18.dp)) },
+                                {
+                                    Column {
+                                        Text(m.name, style = MaterialTheme.typography.titleSmall)
+                                        if (m.vision != null) Text(if (m.vision) "可识图" else "仅文字", style = MaterialTheme.typography.bodySmall, color = T.muted)
+                                    }
+                                },
+                                onClick = { models = null; onModel(m.id) },
+                                trailingIcon = { if (m.id == model) Icon(Icons.Rounded.Check, null, tint = T.accent, modifier = Modifier.size(18.dp)) },
                             )
                         }
                     }

@@ -39,7 +39,7 @@ const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-home-
 const PROJ = path.join(HOME, 'proj');
 fs.mkdirSync(PROJ);
 
-function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), sdk, pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile, proxyEnv = () => ({}) } = {}) {
+function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), sdk, pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile, proxyEnv = () => ({}), registry, gateway, getKey } = {}) {
   const events = [];
   const logs = [];
   const log = { info() {}, warn: (m) => logs.push(m), error: (m) => logs.push(m) };
@@ -47,7 +47,7 @@ function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), 
   let mgr;
   const broker = new ApprovalBroker({ db, channel, clock, log: quiet, onPendingChange: (sid, n) => mgr && mgr.onPendingChange(sid, n) });
   sdk = sdk || createFakeSdk(sdkCfg);
-  mgr = new SessionManager({ db, channel, broker, sdk, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile, proxyEnv });
+  mgr = new SessionManager({ db, channel, broker, sdk, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile, proxyEnv, registry, gateway, getKey });
   const h = mgr.handlers();
   let n = 0;
   const ctx = {
@@ -153,7 +153,7 @@ async function run() {
     for (const k of ['ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL']) assert.strictEqual(o.env[k], 'glm-5.3', k);
     t.h.model_list({ cid: 'ml' });
     await t.until(() => t.last('model_list_result'), 'model_list_result');
-    assert.deepStrictEqual(t.last('model_list_result').models, [{ value: 'glm-5.3', displayName: 'glm-5.3' }]);
+    assert.deepStrictEqual(t.last('model_list_result').models, [{ value: 'glm-5.3', displayName: 'glm-5.3', vision: false, provider: 'default' }]);
     assert.strictEqual(t.last('model_list_result').default, 'glm-5.3');
     t.h.set_model({ sid, model: 'claude-sonnet-4-5' });
     assert.strictEqual(t.db.prepare('SELECT model FROM sessions WHERE sid = ?').get(sid).model, 'glm-5.3');
@@ -726,6 +726,145 @@ async function run() {
       if (saved.a === undefined) delete process.env.https_proxy; else process.env.https_proxy = saved.a;
       if (saved.b !== undefined) process.env.HTTPS_PROXY = saved.b;
     }
+  });
+
+  await test('多模型接口（4.10）：清单列出所有模型；直连接口用各自的 key；网关模型走本机网关；第三方接口换模型都重启会话（各档位映射跟着换）', async () => {
+    const { ProviderRegistry } = require('../v2/providers');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prov-'));
+    const f = path.join(dir, 'providers.json');
+    fs.writeFileSync(f, JSON.stringify({
+      default: 'glm-5.3',
+      providers: [
+        { id: 'glm', name: 'GLM', baseUrl: 'https://glm.example.com', keyName: 'anthropic-api-key', models: [{ id: 'glm-5.3', name: 'GLM 5.3' }, { id: 'glm-5.3-air' }] },
+        { id: 'gateway', gateway: true, models: [{ id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', vision: true, upstream: 'gemini/gemini-2.5-pro', upstreamKey: 'gemini-api-key' }] },
+      ],
+    }));
+    const regLogs = [];
+    const registry = new ProviderRegistry({ file: f, fallback: { keyName: 'anthropic-api-key' }, log: { warn: (m) => regLogs.push(m) } });
+    let ensured = 0;
+    const gateway = { ensure: async () => { ensured++; return { baseUrl: 'http://127.0.0.1:4000', masterKey: 'sk-master' }; } };
+    const t = setup({ registry, gateway, getKey: (k) => `key-of-${k}` });
+    t.h.model_list({ cid: 'ml' });
+    await t.until(() => t.last('model_list_result'), 'model_list_result');
+    assert.deepStrictEqual(t.last('model_list_result').models.map((m) => [m.value, m.displayName, m.vision, m.provider]), [
+      ['glm-5.3', 'GLM 5.3', false, 'glm'], ['glm-5.3-air', 'glm-5.3-air', false, 'glm'], ['gemini-2.5-pro', 'Gemini 2.5 Pro', true, 'gateway'],
+    ]);
+    assert.strictEqual(t.last('model_list_result').default, 'glm-5.3');
+
+    const sid = await t.create({});
+    await t.turn(sid, '1');
+    let o = t.lastQuery()._fake.options;
+    assert.strictEqual(o.model, 'glm-5.3');
+    assert.strictEqual(o.env.ANTHROPIC_BASE_URL, 'https://glm.example.com');
+    assert.strictEqual(o.env.ANTHROPIC_API_KEY, 'key-of-anthropic-api-key');
+    assert.strictEqual(ensured, 0, '不用网关时不启动网关');
+    assert.strictEqual(o.env.DISABLE_PROMPT_CACHING, undefined, '直连接口保留提示缓存');
+    const queries = t.sdk.queries.length;
+
+    // 同接口内切换：也重启（后台小模型等档位映射在启动时定死）
+    t.h.set_model({ sid, model: 'glm-5.3-air' });
+    await t.turn(sid, '2');
+    assert.strictEqual(t.sdk.queries.length, queries + 1);
+    assert.strictEqual(t.lastQuery()._fake.options.env.ANTHROPIC_SMALL_FAST_MODEL, 'glm-5.3-air');
+    // 选同一个模型：不重启
+    t.h.set_model({ sid, model: 'glm-5.3-air' });
+    await t.turn(sid, '2b');
+    assert.strictEqual(t.sdk.queries.length, queries + 1);
+
+    // 跨接口切到 Gemini：重启，走网关
+    t.h.set_model({ sid, model: 'gemini-2.5-pro' });
+    await t.turn(sid, '3');
+    assert.strictEqual(t.sdk.queries.length, queries + 2);
+    o = t.lastQuery()._fake.options;
+    assert.strictEqual(o.model, 'gemini-2.5-pro');
+    assert.strictEqual(o.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:4000');
+    assert.strictEqual(o.env.ANTHROPIC_API_KEY, 'sk-master');
+    assert.strictEqual(o.env.ANTHROPIC_SMALL_FAST_MODEL, 'gemini-2.5-pro');
+    assert.strictEqual(o.env.DISABLE_PROMPT_CACHING, '1', '网关模型关闭提示缓存');
+    assert.ok(o.resume, '重启后接着原来的对话');
+    assert.strictEqual(ensured, 1);
+
+    // 清单里没有的模型：换成默认
+    t.h.set_model({ sid, model: 'gpt-9' });
+    assert.strictEqual(t.db.prepare('SELECT model FROM sessions WHERE sid = ?').get(sid).model, 'glm-5.3');
+
+    // 清单写坏：沿用上一次的好配置
+    fs.writeFileSync(f, '{坏');
+    const later = Date.now() / 1000 + 5;
+    fs.utimesSync(f, later, later);
+    assert.strictEqual(registry.providerOf('gemini-2.5-pro').id, 'gateway');
+    assert.ok(regLogs.some((m) => m.includes('有误')));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await test('网关模型但网关不可用：本条消息被拒并告知原因，会话不崩溃', async () => {
+    const { ProviderRegistry } = require('../v2/providers');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prov-'));
+    const f = path.join(dir, 'providers.json');
+    fs.writeFileSync(f, JSON.stringify({ providers: [{ id: 'gateway', gateway: true, models: [{ id: 'gpt-5', upstream: 'openai/gpt-5', upstreamKey: 'openai-api-key' }] }] }));
+    const registry = new ProviderRegistry({ file: f, fallback: { keyName: 'anthropic-api-key' } });
+    const gateway = { ensure: async () => { throw Object.assign(new Error('没有安装模型网关'), { code: 'gateway_unavailable' }); } };
+    const t = setup({ registry, gateway, getKey: () => 'k' });
+    const sid = await t.create({});
+    const done = await t.turn(sid, 'x');
+    assert.strictEqual(done.outcome, 'rejected');
+    assert.ok(t.events.some((e) => e.type === 'error' && e.code === 'gateway_unavailable' && e.sid === sid));
+    assert.notStrictEqual(t.mgr.stateOf(sid), SessionState.FAILED);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await test('providers.json 校验：直连接口必须 https（本机 http 例外）、网关模型必须有 upstream、模型 id 不能重复', async () => {
+    const { validate } = require('../v2/providers');
+    const ok = (c) => validate(c);
+    const bad = (c, re) => assert.throws(() => validate(c), re);
+    bad({ providers: [{ id: 'a', baseUrl: 'http://x.com', keyName: 'k', models: [{ id: 'm' }] }], }, /https/);
+    ok({ providers: [{ id: 'a', baseUrl: 'http://127.0.0.1:8080', keyName: 'k', models: [{ id: 'm' }] }] });
+    bad({ providers: [{ id: 'a', gateway: true, models: [{ id: 'm' }] }] }, /upstream/);
+    bad({ providers: [{ id: 'a', keyName: 'k', models: [{ id: 'm' }] }, { id: 'b', keyName: 'k', models: [{ id: 'm' }] }] }, /重复/);
+    bad({ providers: [{ id: 'a', keyName: 'K Y', models: [{ id: 'm' }] }] }, /keyName/);
+    assert.strictEqual(ok({ default: 'nope', providers: [{ id: 'a', keyName: 'k', models: [{ id: 'm1' }, { id: 'm2' }] }] }).default, 'm1');
+  });
+
+  await test('网关：LiteLLM 配置不含 key 明文；按模型表启动；模型表变化重启；没有网关模型时停止；上游 key 只经环境变量', async () => {
+    const { GatewayManager, liteLlmConfig } = require('../v2/gateway');
+    const cfg = liteLlmConfig([{ id: 'gemini-2.5-pro', upstream: 'gemini/gemini-2.5-pro', upstreamKey: 'gemini-api-key' }]);
+    assert.deepStrictEqual(cfg.model_list[0], { model_name: 'gemini-2.5-pro', litellm_params: { model: 'gemini/gemini-2.5-pro', api_key: 'os.environ/MYCHAT_UPSTREAM_GEMINI_API_KEY' } });
+    assert.strictEqual(cfg.general_settings.master_key, 'os.environ/LITELLM_MASTER_KEY');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-'));
+    const bin = path.join(dir, 'litellm');
+    fs.writeFileSync(bin, '');
+    let models = [{ id: 'g', upstream: 'gemini/g', upstreamKey: 'gemini-api-key' }];
+    const registry = { gatewayModels: () => models };
+    const spawned = [];
+    const { EventEmitter } = require('events');
+    const spawn = (b, args, opts) => { const p = new EventEmitter(); p.kill = () => { p.killed = true; }; spawned.push({ b, args, env: opts.env, p }); return p; };
+    const gm = new GatewayManager({ registry, getKey: (k) => (k === 'gemini-api-key' ? 'SECRET' : null), dataDir: dir, bin, log: { info() {}, warn() {} }, spawn, fetch: async () => ({ ok: true }), proxyEnv: () => ({ https_proxy: 'http://p:1' }), killStale: () => {} });
+    const info = await gm.ensure();
+    assert.strictEqual(info.baseUrl, 'http://127.0.0.1:4000');
+    assert.match(info.masterKey, /^sk-mychat-[0-9a-f]{48}$/);
+    assert.strictEqual(spawned.length, 1);
+    assert.strictEqual(spawned[0].env.MYCHAT_UPSTREAM_GEMINI_API_KEY, 'SECRET');
+    assert.strictEqual(spawned[0].env.LITELLM_MASTER_KEY, info.masterKey);
+    assert.strictEqual(spawned[0].env.https_proxy, 'http://p:1');
+    assert.ok(!spawned[0].args.join(' ').includes('SECRET'), 'key 不在命令行');
+    assert.ok(spawned[0].args.includes('127.0.0.1'));
+    const yaml = fs.readFileSync(path.join(dir, 'gateway', 'litellm.yaml'), 'utf8');
+    assert.ok(!yaml.includes('SECRET') && !yaml.includes(info.masterKey), '配置文件里没有 key');
+    assert.strictEqual(fs.statSync(path.join(dir, 'gateway', 'litellm.yaml')).mode & 0o777, 0o600);
+    await gm.ensure();
+    assert.strictEqual(spawned.length, 1, '模型表没变不重启');
+    models = [...models, { id: 'gpt', upstream: 'openai/gpt' }];
+    const info2 = await gm.ensure();
+    assert.strictEqual(spawned.length, 2);
+    assert.ok(spawned[0].p.killed);
+    assert.strictEqual(info2.masterKey, info.masterKey, '网关重启后主密钥不变，已在运行的会话不受影响');
+    models = [];
+    assert.strictEqual(await gm.ensure(), null);
+    assert.ok(spawned[1].p.killed);
+    // 没有安装
+    const gm2 = new GatewayManager({ registry: { gatewayModels: () => [{ id: 'x', upstream: 'y' }] }, getKey: () => null, dataDir: dir, bin: path.join(dir, 'nope'), log: { info() {}, warn() {} }, spawn, fetch: async () => ({ ok: true }) });
+    await assert.rejects(gm2.ensure(), (e) => e.code === 'gateway_unavailable');
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   console.log(results.join('\n'));

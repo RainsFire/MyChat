@@ -10,6 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { systemProxyEnv } = require('./sysproxy');
+const { ProviderRegistry } = require('./providers');
 const { realClock } = require('./clock');
 const { ImageStore } = require('./images');
 
@@ -123,17 +124,23 @@ class SessionManager {
    * @param {object} [opts.clock]
    * @param {object} [opts.log]
    * @param {number} [opts.maxActive]
-   * @param {string} [opts.baseUrl] 兼容 Anthropic API 的第三方接口地址（ANTHROPIC_BASE_URL）
-   * @param {string} [opts.defaultModel] 新会话的默认模型；配置了 baseUrl 时也是唯一可选的模型
+   * @param {import('./providers').ProviderRegistry} [opts.registry] 模型接口清单（4.10）；不传时按 baseUrl / defaultModel 构造
+   * @param {(keyName: string) => string|null} [opts.getKey] 按钥匙串条目名取 key；不传时用 getApiKey
+   * @param {import('./gateway').GatewayManager|null} [opts.gateway] 本机模型网关
+   * @param {string} [opts.baseUrl] （旧配置）兼容 Anthropic API 的第三方接口地址
+   * @param {string} [opts.defaultModel] （旧配置）默认模型
    */
   constructor(opts) {
-    this.baseUrl = opts.baseUrl || null;
-    this.defaultModel = opts.defaultModel || DEFAULT_MODEL;
+    this.registry = opts.registry || new ProviderRegistry({
+      fallback: { baseUrl: opts.baseUrl || null, model: opts.defaultModel || (opts.baseUrl ? null : DEFAULT_MODEL), keyName: 'anthropic-api-key' },
+    });
+    this.gateway = opts.gateway || null;
     this.db = opts.db;
     this.channel = opts.channel;
     this.broker = opts.broker;
     this.sdk = opts.sdk;
     this.getApiKey = opts.getApiKey || (() => null);
+    this.getKey = opts.getKey || (() => this.getApiKey());
     this.settings = opts.settings || { check: () => ({ pending: false, settingSources: [] }) };
     this.pathGuard = opts.pathGuard || { disallowedTools: () => [] };
     this.filesDir = opts.filesDir || path.join(os.homedir(), '.mychat-files');
@@ -370,32 +377,43 @@ class SessionManager {
     if (r.query && HOLDS_QUERY.has(r.state) && r.state !== S.CLOSING) {
       r.query.setPermissionMode(sdkMode(msg.mode)).catch((e) => this.log.warn?.(`[SESSION] setPermissionMode 失败: ${e.message}`));
       // 沙盒开关只能在启动时定：需要变化时空闲就重启，执行中等这一轮结束（下一条消息会以新配置恢复会话）
-      if (needsSandbox(this.q.get.get(row.sid)) !== Boolean(r.sandboxed)) {
-        this.log.info?.(`[SESSION ${r.sid.slice(0, 8)}] 模式切换，沙盒需${r.sandboxed ? '关闭' : '开启'}，重启会话`);
-        if (r.state === S.IDLE) this._close(r, 'sandbox_changed').then(() => this._schedulePump(r.sid));
-        else if (!r.closeAfterTurn) r.closeAfterTurn = 'sandbox_changed';
-      }
+      if (needsSandbox(this.q.get.get(row.sid)) !== Boolean(r.sandboxed)) this._restartIfNeeded(r, 'sandbox_changed');
     }
     this._status(r);
     return undefined;
   }
 
+  get defaultModel() {
+    return this.registry.defaultModel || DEFAULT_MODEL;
+  }
+
+  /** 需要的连接参数（沙盒、模型接口）与当前 query 不一致时重启会话：空闲立即，执行中等本轮结束（不中断） */
+  _restartIfNeeded(r, reason) {
+    if (!r.query || !HOLDS_QUERY.has(r.state) || r.state === S.CLOSING) return;
+    this.log.info?.(`[SESSION ${r.sid.slice(0, 8)}] ${reason}，重启会话`);
+    if (r.state === S.IDLE) this._close(r, reason).then(() => this._schedulePump(r.sid));
+    else if (!r.closeAfterTurn) r.closeAfterTurn = reason;
+  }
+
   setModel(msg) {
     const row = this._sessionOrErr(msg);
     if (!row) return;
-    if (typeof msg.model !== 'string' || !/^[a-z0-9.\-[\]]{1,64}$/i.test(msg.model)) return this._err('invalid_request', 'bad model', msg);
+    if (typeof msg.model !== 'string' || !/^[a-z0-9.\-[\]/:]{1,100}$/i.test(msg.model)) return this._err('invalid_request', 'bad model', msg);
     const r = this._rt(row.sid);
     const model = this._effectiveModel(msg.model);
     this.setCol.model.run(model, row.sid);
     if (r.query && HOLDS_QUERY.has(r.state) && r.state !== S.CLOSING) {
-      r.query.setModel(model).catch((e) => this.log.warn?.(`[SESSION] setModel 失败: ${e.message}`));
+      // 官方接口：直接切换。第三方接口（含网关）：启动时把各档位（含后台小模型）都映射成了当时的模型，
+      // 跨接口还要换地址和 key，setModel() 换不掉这些 → 重启会话（resume 接着原对话）。2026-12-12 实测：只 setModel 时后台请求仍发给旧模型
+      if (this.registry.official) r.query.setModel(model).catch((e) => this.log.warn?.(`[SESSION] setModel 失败: ${e.message}`));
+      else if (model !== r.model) this._restartIfNeeded(r, this.registry.providerKey(model) !== r.providerKey ? 'provider_changed' : 'model_changed');
     }
     this._status(r);
     return undefined;
   }
 
   async _modelsAsync() {
-    if (this.baseUrl) return [{ value: this.defaultModel, displayName: this.defaultModel }];
+    if (!this.registry.official) return this.registry.models().map((m) => ({ value: m.id, displayName: m.name, vision: m.vision, provider: m.provider }));
     if (this.models) return this.models;
     for (const r of this.rt.values()) {
       if (r.query && r.state === S.IDLE) {
@@ -408,15 +426,14 @@ class SessionManager {
     return [{ value: this.defaultModel, displayName: this.defaultModel === DEFAULT_MODEL ? 'Opus 5.5' : this.defaultModel }];
   }
 
-  /** 第三方接口只认配置的模型；旧会话里存的 claude-* 模型名换成它 */
+  /** 清单里没有的模型（如旧会话里存的 claude-*）换成默认模型；官方 API 不改 */
   _effectiveModel(model) {
-    if (this.baseUrl && (!model || model.startsWith('claude-'))) return this.defaultModel;
-    return model || this.defaultModel;
+    return this.registry.effective(model) || this.defaultModel;
   }
 
   modelList(msg) {
     this._modelsAsync().then((models) => {
-      this.channel.emit({ type: 'model_list_result', cid: msg.cid, models: models.map((m) => ({ value: m.value, displayName: m.displayName })), default: this.defaultModel });
+      this.channel.emit({ type: 'model_list_result', cid: msg.cid, models: models.map((m) => ({ value: m.value, displayName: m.displayName, ...(m.vision !== undefined ? { vision: m.vision, provider: m.provider } : {}) })), default: this.defaultModel });
     });
   }
 
@@ -459,8 +476,15 @@ class SessionManager {
   // Mac 上的 Claude 通过控制套接字（仅本机、仅当前用户可连）新建会话、发消息；手机上实时可见，可随时插话或停止。
 
   /** 新建会话；返回 sid。出错抛异常（code 同手机端错误码） */
-  localCreate({ cwd, mode = 'default', title = null }) {
-    return this._create({ cwd, mode, title }, null);
+  localCreate({ cwd, mode = 'default', title = null, model = null }) {
+    return this._create({ cwd, mode, title, ...(model ? { model } : {}) }, null);
+  }
+
+  /** 本机切换会话模型（同手机的 set_model）；返回实际生效的模型 */
+  localSetModel({ sid, model }) {
+    if (!this.q.get.get(sid)) throw Object.assign(new Error('会话不存在'), { code: 'session_not_found' });
+    this.setModel({ sid, model });
+    return this.q.get.get(sid).model;
   }
 
   /** 以「来自 Mac」的身份发一条消息：先推送 user_echo（手机据此显示这条消息），再按手机消息同样的流程入队 */
@@ -649,7 +673,21 @@ class SessionManager {
     }
 
     this._to(r, S.STARTING);
-    const apiKey = this.getApiKey();
+    const model = this._effectiveModel(row.model);
+    let connEnv;
+    try {
+      // 网关模型：确保本机网关在运行（首次启动要等几秒）
+      const gw = this.registry.providerOf(model)?.gateway ? await this.gateway?.ensure() : null;
+      connEnv = this.registry.envFor(model, (k) => this.getKey(k), gw || null);
+    } catch (e) {
+      this.log.warn?.(`[SESSION ${r.sid.slice(0, 8)}] 连接模型 ${model} 失败：${e.message}`);
+      this._cancelQueued(r.sid, 'rejected', e.code || 'internal');
+      this.channel.emit({ type: 'error', code: e.code || 'internal', message: e.message, sid: r.sid });
+      this._to(r, S.CLOSED);
+      return false;
+    }
+    r.providerKey = this.registry.providerKey(model);
+    r.model = model; // 本次启动用的模型（切换模型时比较）
     const mcpServers = this._mcpServers();
     r.sandboxed = needsSandbox(row);
     const deny = r.sandboxed && this.pathGuard.sandboxDenyPaths ? this.pathGuard.sandboxDenyPaths() : [];
@@ -658,7 +696,7 @@ class SessionManager {
     const options = {
       ...(mcpServers ? { mcpServers } : {}),
       cwd: row.cwd,
-      model: this._effectiveModel(row.model),
+      model,
       permissionMode: sdkMode(row.mode), // 必须显式传入（4.2）；「全部放行」由 Agent 实现，见 sdkMode
       settingSources: gate.settingSources,
       settings: { useAutoModeDuringPlan: false },
@@ -667,16 +705,8 @@ class SessionManager {
       additionalDirectories: [path.join(this.filesDir, 'uploads', r.sid)],
       env: {
         ...process.env,
-        ...(apiKey ? { ANTHROPIC_API_KEY: apiKey } : {}),
-        // 第三方兼容接口：所有请求（包括后台的小模型调用）都走它、都用配置的模型
-        ...(this.baseUrl ? {
-          ANTHROPIC_BASE_URL: this.baseUrl,
-          ANTHROPIC_SMALL_FAST_MODEL: this.defaultModel,
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: this.defaultModel,
-          ANTHROPIC_DEFAULT_SONNET_MODEL: this.defaultModel,
-          ANTHROPIC_DEFAULT_OPUS_MODEL: this.defaultModel,
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-        } : {}),
+        // 模型接口：key、ANTHROPIC_BASE_URL、各档位模型映射（4.10）
+        ...connEnv,
         ...proxyEnv,
         CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
@@ -694,7 +724,8 @@ class SessionManager {
         },
       } : {}),
     };
-    if (!apiKey) delete options.env.ANTHROPIC_API_KEY;
+    if (!connEnv.ANTHROPIC_API_KEY) delete options.env.ANTHROPIC_API_KEY; // 假 SDK 模式：不带任何 key
+    if (!connEnv.ANTHROPIC_BASE_URL) delete options.env.ANTHROPIC_BASE_URL; // 官方接口：不继承外部环境里的地址
 
     const input = new InputStream();
     let query;
