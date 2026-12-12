@@ -16,6 +16,9 @@ interface Notifier {
 
     fun cancelRequest(reqId: String)
     fun cancelReply(sid: String)
+
+    /** Mac 上发布了新版本 */
+    fun update(versionName: String) {}
 }
 
 object NoopNotifier : Notifier {

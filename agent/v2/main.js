@@ -223,6 +223,20 @@ async function main() {
       console.log(r.existed ? `已停止并移除：${r.label}` : `没有安装 ${r.label}（已确保它没在运行）`);
       return undefined;
     }
+    case 'publish-apk': {
+      if (!arg) throw new Error('用法：publish-apk <APK 路径>');
+      const { UpdateServer } = require('./update');
+      const m = UpdateServer.publish(cfg.dataDir, arg);
+      console.log(`已发布 ${m.packageName} ${m.versionName}（versionCode ${m.versionCode}），${(m.size / 1048576).toFixed(1)} MB\n  sha256 ${m.sha256}`);
+      try {
+        await simple(cfg, { cmd: 'update-published' }, (ev) => {
+          console.log(ev.peer === 'PEER_READY' ? '已通知手机。' : '手机当前不在线，下次连上时会收到通知。');
+        });
+      } catch (e) {
+        console.log('Agent 没有在运行；它启动后手机检查更新时会看到这个版本。');
+      }
+      return undefined;
+    }
     case 'status':
       return simple(cfg, { cmd: 'status' }, (ev) => {
         console.log(`relay: ${ev.relay}\n手机:  ${ev.peer}${ev.device ? `（${ev.device}）` : ''}`);

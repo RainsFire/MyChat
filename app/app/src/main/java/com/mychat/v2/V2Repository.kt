@@ -15,6 +15,7 @@ import com.mychat.v2.notify.Notifier
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withTimeout
@@ -62,6 +63,23 @@ class V2Repository(
     @Volatile
     var notifier: Notifier = NoopNotifier
 
+    /** 应用内更新；由 V2Module 装配（需要 Context） */
+    var updater: com.mychat.v2.update.AppUpdater? = null
+    private val bg = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    /** 连上后检查一次更新（失败不提示，下次连上再查） */
+    fun checkUpdate() {
+        val u = updater ?: return
+        bg.launch { runCatching { u.check() } }
+    }
+
+    /** 给 AppUpdater 用的传输层：走现有的加密通道 */
+    val updateTransport = object : com.mychat.v2.update.AppUpdater.Transport {
+        override suspend fun check() = request(JSONObject().put("type", "update_check"))
+        override suspend fun chunk(sha256: String, offset: Long, length: Int) =
+            request(JSONObject().put("type", "update_chunk").put("sha256", sha256).put("offset", offset).put("length", length), timeoutMs = 30_000)
+    }
+
     /** App 界面是否在前台；前台时不弹通知（FT-19），由 ProcessLifecycleOwner 更新 */
     @Volatile
     var appVisible = false
@@ -97,6 +115,7 @@ class V2Repository(
                 store.db().dao().request(e.optString("reqId"))?.takeIf { it.state == "pending" }?.let { notifier.request(it, sessionTitle(it.sid)) }
             }
             "request_cancelled" -> notifier.cancelRequest(e.optString("reqId"))
+            "update_available" -> updater?.onInfo(e.optJSONObject("update"))?.let { if (!appVisible) notifier.update(it.versionName) }
         }
     }
 
@@ -115,8 +134,11 @@ class V2Repository(
             "resume_done" -> {
                 // 首次连接或 epoch 变化：拉会话列表，再逐个重新加载历史
                 if (event.optBoolean("reset")) reloadAll()
+                checkUpdate()
             }
         }
+        // 临时消息的应答（例如更新包分块）也按 cid 交给等待者
+        event.optString("cid").takeIf { it.isNotEmpty() }?.let { waiters.remove(it)?.complete(event) }
         _pong.tryEmit(event)
     }
 

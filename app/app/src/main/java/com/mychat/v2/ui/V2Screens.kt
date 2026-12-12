@@ -107,6 +107,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -463,6 +465,7 @@ private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings
             Row(Modifier.padding(start = Gap.page, end = Gap.page, top = Gap.xs, bottom = Gap.m), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                 Pill(if (conn.state == ConnState.CONNECTED) "Mac 已连接" else connLabel(conn.state, conn.detail), connTone(conn.state, conn.detail))
             }
+            UpdateCard(vm, full = false, Modifier.padding(start = Gap.l, end = Gap.l, bottom = Gap.m))
             if (sessions.isEmpty()) {
                 CenterMessage(Icons.Rounded.Folder, "还没有会话", "点右下角「新会话」，选一个项目目录，Claude 就会在那里工作。", Modifier.weight(1f).padding(bottom = 80.dp))
             } else {
@@ -720,9 +723,19 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
     }
 
     BackHandler(onBack = onBack)
-    LaunchedEffect(items.size, myRequests.size, items.lastOrNull()?.text?.length) {
+    // 自动跟随到底部：只在用户本来就停在底部时跟随（往上翻看历史时不强行拉回）。
+    // 流式增长用瞬时滚动——每个增量都启动一次滚动动画会互相打断，画面一顿一顿的；新消息 / 新卡片出现时才用动画。
+    val atBottom by remember { derivedStateOf { !list.canScrollForward } }
+    var follow by remember { mutableStateOf(true) }
+    val dragging by list.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom else if (atBottom) follow = true }
+    LaunchedEffect(items.size, myRequests.size) {
         val n = list.layoutInfo.totalItemsCount
-        if (n > 0) list.animateScrollToItem(n - 1)
+        if (n > 0) { list.animateScrollToItem(n - 1); follow = true }
+    }
+    LaunchedEffect(items.lastOrNull()?.text?.length) {
+        val n = list.layoutInfo.totalItemsCount
+        if (n > 0 && follow && !dragging) list.scrollToItem(n - 1)
     }
 
     Column(Modifier.fillMaxSize().background(T.bg).imePadding()) {
@@ -1363,6 +1376,9 @@ private fun SettingsScreen(vm: V2ViewModel, onBack: () -> Unit, onLogout: () -> 
                     }
                 }
             }
+
+            SectionLabel("App 更新")
+            UpdateCard(vm, full = true)
 
             SectionLabel("账号")
             SectionCard(padding = PaddingValues(0.dp), spacing = 0.dp) {

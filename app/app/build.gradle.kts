@@ -13,8 +13,9 @@ android {
         applicationId = "com.mychat"
         minSdk = 28
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0.0"
+        // 测试应用内更新时可用 -Pmychat.versionCode=… -Pmychat.versionName=… 临时覆盖
+        versionCode = (project.findProperty("mychat.versionCode") as String?)?.toInt() ?: 3
+        versionName = (project.findProperty("mychat.versionName") as String?) ?: "2.1.0"
 
         testInstrumentationRunner = "com.mychat.HiltTestRunner"
     }
@@ -28,10 +29,19 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".sit"
+            // -Pmychat.r8：SIT 版也开 R8，用来在 SIT 环境实测正式版的压缩结果
+            if (project.hasProperty("mychat.r8")) {
+                isMinifyEnabled = true
+                isShrinkResources = true
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            }
             buildConfigField("String", "DEFAULT_RELAY_URL", "\"${property("RELAY_URL_SIT")}\"")
         }
         release {
-            isMinifyEnabled = false
+            // R8 压缩 + 资源裁剪：APK 从约 45 MB 降下来，应用内更新下载更快
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
             buildConfigField("String", "DEFAULT_RELAY_URL", "\"${property("RELAY_URL_PROD")}\"")
         }
@@ -101,8 +111,6 @@ dependencies {
     implementation("io.noties.markwon:ext-tables:4.6.2")
 
     implementation("androidx.navigation:navigation-compose:2.7.7")
-
-    implementation("androidx.compose.ui:ui-tooling")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

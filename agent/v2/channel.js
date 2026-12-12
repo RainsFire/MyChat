@@ -130,6 +130,16 @@ class Channel {
     return msg.seq;
   }
 
+  /**
+   * 临时消息：不分配 seq、不入 outbox，只在当前连接可用时发送（例如更新包分块）。
+   * @returns {boolean} 是否已发出
+   */
+  emitTransient(event) {
+    if (!this.live) return false;
+    this.link.sendInner({ v: 2, sid: null, ...event, ts: this.clock.now() });
+    return true;
+  }
+
   _recordGap(rows) {
     if (rows.length === 0) return;
     const from = rows[0].seq;

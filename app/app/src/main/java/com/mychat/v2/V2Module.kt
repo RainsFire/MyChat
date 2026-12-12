@@ -29,6 +29,12 @@ object V2Module {
         val db = V2Database.open(context)
         val store = V2Store(db)
         val repo = V2Repository(KeystoreSigner.loadOrCreate(), store, ExecutorScheduler(), OkHttpWsFactory())
+        repo.updater = com.mychat.v2.update.AppUpdater(
+            java.io.File(context.cacheDir, "update"),
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode,
+            context.packageName, repo.updateTransport,
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
+        )
         Thread { importV1Once(context, store) }.start()
         return repo
     }

@@ -8,6 +8,7 @@ const { ApprovalBroker } = require('./approvals');
 const { SessionManager } = require('./sessions');
 const { PathGuard } = require('./pathguard');
 const { SettingsTrust } = require('./settings-trust');
+const { UpdateServer } = require('./update');
 
 /**
  * @param {import('./daemon').AgentDaemon} daemon
@@ -63,12 +64,16 @@ function attachBusiness(daemon, opts) {
       channel.emit({ type: 'error', code: e.code || 'internal', message: e.message, cid: msg.cid, sid: null });
     }
   });
+  // 应用内更新（APK 放在 <dataDir>/update）
+  const update = new UpdateServer({ dataDir: daemon.opts.dataDir, channel, log });
+  for (const [type, fn] of Object.entries(update.handlers())) daemon.registerHandler(type, fn);
+
   // 解除配对：取消所有挂起审批（3.12）
   daemon.onUnpair(() => broker.cancel(null, 'session_closed'));
 
   broker.recoverOrphans();
   sessions.recover();
-  daemon.business = { broker, sessions, pathGuard, settings };
+  daemon.business = { broker, sessions, pathGuard, settings, update };
   return daemon.business;
 }
 

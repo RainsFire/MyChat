@@ -104,6 +104,19 @@ class AndroidNotifier(private val ctx: Context) : Notifier {
         return PendingIntent.getActivity(ctx, code(key), i, FLAGS)
     }
 
+    override fun update(versionName: String) {
+        post(
+            "update",
+            NotificationCompat.Builder(ctx, CH_UPDATE)
+                .setSmallIcon(R.drawable.ic_stat_mychat)
+                .setContentTitle("MyChat $versionName 可以更新")
+                .setContentText("打开 App 即可从 Mac 下载并安装")
+                .setAutoCancel(true)
+                .setContentIntent(openSession(null, "update"))
+                .build(),
+        )
+    }
+
     @SuppressLint("MissingPermission") // 已用 areNotificationsEnabled 检查（含 Android 13 运行时权限）
     private fun post(tag: String, n: Notification) {
         if (!nm.areNotificationsEnabled()) return
@@ -118,6 +131,7 @@ class AndroidNotifier(private val ctx: Context) : Notifier {
         const val CH_REPLY = "v2_reply"
         const val CH_APPROVAL = "v2_approval"
         const val CH_CONN = "v2_connection"
+        const val CH_UPDATE = "v2_update"
         const val EXTRA_SID = "com.mychat.v2.SID"
         const val EXTRA_REQ = "com.mychat.v2.REQ"
         private const val ID = 1
@@ -136,6 +150,9 @@ class AndroidNotifier(private val ctx: Context) : Notifier {
                     NotificationChannel(CH_APPROVAL, "审批与提问", NotificationManager.IMPORTANCE_HIGH).apply {
                         description = "Claude 需要你允许操作或回答问题"
                         lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                    },
+                    NotificationChannel(CH_UPDATE, "应用更新", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "Mac 上发布了新版本 MyChat"
                     },
                     NotificationChannel(CH_CONN, "后台连接", NotificationManager.IMPORTANCE_MIN).apply {
                         description = "保持与 Mac 的连接（常驻通知，可以在系统设置里折叠）"

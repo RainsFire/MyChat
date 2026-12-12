@@ -12,6 +12,8 @@
 
     <!-- 通知 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 应用内更新：把从 Mac 下载的新版本交给系统安装（每次安装系统都会让用户确认） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 图片选择 -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />

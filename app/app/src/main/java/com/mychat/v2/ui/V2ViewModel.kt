@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -44,7 +46,9 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
     val pendingReviews: StateFlow<List<SettingsReviewEntity>> = dao.pendingReviewsFlow().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val currentSid = MutableStateFlow<String?>(null)
+    // 流式输出时每个增量都会写库、发出整份列表：合并成最多约 15 次 / 秒，避免整页频繁重绘造成闪烁和卡顿（最新的一份总会发出）
     val items: StateFlow<List<ChatItemEntity>> = currentSid.flatMapLatest { sid -> if (sid == null) flowOf(emptyList()) else dao.itemsFlow(sid) }
+        .conflate().onEach { kotlinx.coroutines.delay(66) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** 从通知点进来要打开的会话 */
@@ -119,6 +123,34 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
             }
         }
     }
+
+    // ---------------- 应用内更新 ----------------
+
+    val update: StateFlow<com.mychat.v2.update.AppUpdater.State> =
+        repo.updater?.state ?: kotlinx.coroutines.flow.MutableStateFlow(com.mychat.v2.update.AppUpdater.State())
+
+    fun checkUpdate(manual: Boolean) {
+        val u = repo.updater ?: return
+        viewModelScope.launch {
+            try {
+                val info = u.check()
+                if (manual && info == null) toast.value = "已是最新版本"
+            } catch (e: Exception) {
+                if (manual) toast.value = "检查更新失败：${e.message ?: "Mac 没有响应"}"
+            }
+        }
+    }
+
+    fun downloadUpdate() = repo.updater?.download()
+    fun cancelUpdate() = repo.updater?.cancel()
+
+    /** @return true 表示已打开系统设置等待授权（回到 App 后自动继续安装） */
+    fun installUpdate(ctx: android.content.Context, file: java.io.File): Boolean =
+        when (val r = com.mychat.v2.update.Installer.install(ctx, file)) {
+            com.mychat.v2.update.Installer.Result.Launched -> false
+            com.mychat.v2.update.Installer.Result.NeedPermission -> true
+            is com.mychat.v2.update.Installer.Result.Invalid -> { toast.value = "无法安装：${r.message}"; false }
+        }
 
     fun deleteSession(sid: String, localOnly: Boolean) {
         viewModelScope.launch {

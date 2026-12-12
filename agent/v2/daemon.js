@@ -219,6 +219,11 @@ class AgentDaemon {
       case 'devices':
         conn.send({ event: 'done', devices: this.store.list().map(({ name, deviceId, pairedAt }) => ({ name, deviceId, pairedAt })) });
         return;
+      case 'update-published': {
+        const m = this.business?.update?.announce();
+        conn.send({ event: 'done', announced: Boolean(m), peer: this.link.state });
+        return;
+      }
       case 'status':
         conn.send({ event: 'done', relay: this.relay.state, peer: this.link.state, device: this.link.deviceId, tampered: !this.trustedStore });
         return;

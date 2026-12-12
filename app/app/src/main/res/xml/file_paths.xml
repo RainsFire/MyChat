@@ -2,4 +2,6 @@
 <!-- 拍照时相机 App 写入的临时文件（只在缓存目录） -->
 <paths>
     <cache-path name="camera" path="camera/" />
+    <!-- 应用内更新下载的安装包，交给系统安装器读取 -->
+    <cache-path name="update" path="update/" />
 </paths>

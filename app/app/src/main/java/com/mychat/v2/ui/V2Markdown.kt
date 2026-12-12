@@ -47,6 +47,10 @@ fun Markdown(text: String, modifier: Modifier = Modifier, fontSize: TextUnit = 1
             }
         },
         update = { tv ->
+            // 内容和样式都没变就不重新解析排版（列表重组时其他消息也会走到这里）
+            val key = text.hashCode() * 31 + t.hashCode() + lineHeightPx
+            if (tv.tag == key) return@AndroidView
+            tv.tag = key
             tv.setTextColor(t.text.toArgb())
             tv.setLinkTextColor(t.accent.toArgb())
             tv.highlightColor = t.accent.copy(alpha = 0.25f).toArgb()
