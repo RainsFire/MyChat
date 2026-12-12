@@ -131,6 +131,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -156,7 +157,14 @@ import org.json.JSONObject
  */
 @Composable
 fun V2App(vm: V2ViewModel) {
-    V2Theme {
+    val ctx = LocalContext.current
+    val appearance by remember { Appearance.flow(ctx) }.collectAsState()
+    val dark = when (appearance) {
+        Appearance.Light -> false
+        Appearance.Dark -> true
+        Appearance.System -> isSystemInDarkTheme()
+    }
+    V2Theme(dark = dark) {
         Box(Modifier.fillMaxSize().background(T.bg)) { V2Root(vm) }
     }
 }
@@ -1378,6 +1386,20 @@ private fun SettingsScreen(vm: V2ViewModel, onBack: () -> Unit, onLogout: () -> 
                             for (k in 0 until deny.length()) Text(deny.getString(k), fontFamily = Mono, fontSize = 12.sp, color = T.muted)
                         }
                     }
+                }
+            }
+
+            SectionLabel("外观")
+            val ctx = LocalContext.current
+            val appearance by remember { Appearance.flow(ctx) }.collectAsState()
+            SectionCard(padding = PaddingValues(0.dp), spacing = 0.dp) {
+                Appearance.entries.forEachIndexed { i, a ->
+                    if (i > 0) InsetDivider(16.dp)
+                    ListRow(
+                        a.label, if (a == Appearance.System) "随手机的深色模式自动切换" else null,
+                        trailing = { if (a == appearance) Icon(Icons.Rounded.Check, null, tint = T.accent, modifier = Modifier.size(20.dp)) },
+                        onClick = { Appearance.set(ctx, a) },
+                    )
                 }
             }
 

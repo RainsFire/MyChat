@@ -1,6 +1,13 @@
 package com.mychat.v2.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import android.app.Activity
+import android.content.Context
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -129,9 +136,38 @@ object Gap {
     val page = 20.dp
 }
 
+/** 外观：跟随系统 / 浅色 / 深色。存在 SharedPreferences，改了立即生效 */
+enum class Appearance(val key: String, val label: String) {
+    System("system", "跟随系统"), Light("light", "浅色"), Dark("dark", "深色");
+
+    companion object {
+        private const val PREFS = "mychat_v2_ui"
+        private const val KEY = "appearance"
+        private var state: MutableStateFlow<Appearance>? = null
+
+        fun flow(ctx: Context): StateFlow<Appearance> = state ?: MutableStateFlow(
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null).let { k -> entries.firstOrNull { it.key == k } ?: System },
+        ).also { state = it }
+
+        fun set(ctx: Context, a: Appearance) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, a.key).apply()
+            (state ?: flow(ctx) as MutableStateFlow).value = a
+        }
+    }
+}
+
 @Composable
 fun V2Theme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val t = if (dark) Dark else Light
+    // 状态栏、导航栏图标颜色跟随 App 的深浅（enableEdgeToEdge 只按系统设置决定，手动选了深色 / 浅色时会看不清）
+    val view = LocalView.current
+    if (!view.isInEditMode) SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
     val scheme = if (dark) {
         darkColorScheme(
             primary = t.accent, onPrimary = t.onAccent, primaryContainer = t.accentSoft, onPrimaryContainer = t.text,
