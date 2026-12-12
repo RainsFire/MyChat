@@ -436,6 +436,7 @@ fun shortPath(p: String?, home: String? = null): String {
 /** claude-opus-5-5 → Opus 5.5；claude-sonnet-4-5-20250929 → Sonnet 4.5 */
 fun prettyModel(id: String?): String {
     if (id.isNullOrEmpty()) return "模型"
+    if (!id.startsWith("claude-")) return id // 第三方模型（如 glm-5.3）原样显示
     val parts = id.removePrefix("claude-").split('-').filter { !(it.length >= 8 && it.all(Char::isDigit)) }
     val name = parts.takeWhile { p -> p.any { !it.isDigit() } }.joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
     val ver = parts.dropWhile { p -> p.any { !it.isDigit() } }.joinToString(".")

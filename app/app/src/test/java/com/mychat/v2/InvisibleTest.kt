@@ -33,6 +33,7 @@ class FormatTest {
     fun prettyModel() {
         assertEquals("Opus 5.5", com.mychat.v2.ui.prettyModel("claude-opus-5-5"))
         assertEquals("Sonnet 4.5", com.mychat.v2.ui.prettyModel("claude-sonnet-4-5-20250929"))
+        assertEquals("glm-5.3", com.mychat.v2.ui.prettyModel("glm-5.3"))
         assertEquals("Haiku 5.5", com.mychat.v2.ui.prettyModel("claude-haiku-5-5"))
         assertEquals("模型", com.mychat.v2.ui.prettyModel(null))
     }

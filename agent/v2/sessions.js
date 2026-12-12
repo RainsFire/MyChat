@@ -105,8 +105,12 @@ class SessionManager {
    * @param {object} [opts.clock]
    * @param {object} [opts.log]
    * @param {number} [opts.maxActive]
+   * @param {string} [opts.baseUrl] 兼容 Anthropic API 的第三方接口地址（ANTHROPIC_BASE_URL）
+   * @param {string} [opts.defaultModel] 新会话的默认模型；配置了 baseUrl 时也是唯一可选的模型
    */
   constructor(opts) {
+    this.baseUrl = opts.baseUrl || null;
+    this.defaultModel = opts.defaultModel || DEFAULT_MODEL;
     this.db = opts.db;
     this.channel = opts.channel;
     this.broker = opts.broker;
@@ -353,15 +357,17 @@ class SessionManager {
     if (!row) return;
     if (typeof msg.model !== 'string' || !/^[a-z0-9.\-[\]]{1,64}$/i.test(msg.model)) return this._err('invalid_request', 'bad model', msg);
     const r = this._rt(row.sid);
-    this.setCol.model.run(msg.model, row.sid);
+    const model = this._effectiveModel(msg.model);
+    this.setCol.model.run(model, row.sid);
     if (r.query && HOLDS_QUERY.has(r.state) && r.state !== S.CLOSING) {
-      r.query.setModel(msg.model).catch((e) => this.log.warn?.(`[SESSION] setModel 失败: ${e.message}`));
+      r.query.setModel(model).catch((e) => this.log.warn?.(`[SESSION] setModel 失败: ${e.message}`));
     }
     this._status(r);
     return undefined;
   }
 
   async _modelsAsync() {
+    if (this.baseUrl) return [{ value: this.defaultModel, displayName: this.defaultModel }];
     if (this.models) return this.models;
     for (const r of this.rt.values()) {
       if (r.query && r.state === S.IDLE) {
@@ -371,12 +377,18 @@ class SessionManager {
         } catch (e) { /* 继续 */ }
       }
     }
-    return [{ value: DEFAULT_MODEL, displayName: 'Opus 5.5' }];
+    return [{ value: this.defaultModel, displayName: this.defaultModel === DEFAULT_MODEL ? 'Opus 5.5' : this.defaultModel }];
+  }
+
+  /** 第三方接口只认配置的模型；旧会话里存的 claude-* 模型名换成它 */
+  _effectiveModel(model) {
+    if (this.baseUrl && (!model || model.startsWith('claude-'))) return this.defaultModel;
+    return model || this.defaultModel;
   }
 
   modelList(msg) {
     this._modelsAsync().then((models) => {
-      this.channel.emit({ type: 'model_list_result', cid: msg.cid, models: models.map((m) => ({ value: m.value, displayName: m.displayName })), default: DEFAULT_MODEL });
+      this.channel.emit({ type: 'model_list_result', cid: msg.cid, models: models.map((m) => ({ value: m.value, displayName: m.displayName })), default: this.defaultModel });
     });
   }
 
@@ -402,7 +414,7 @@ class SessionManager {
     }
     const mode = msg.mode === undefined ? 'default' : msg.mode; // MD-08：显式 default
     if (!MODES.includes(mode)) return this._err('invalid_request', 'bad mode', msg);
-    const model = typeof msg.model === 'string' && msg.model ? msg.model : DEFAULT_MODEL;
+    const model = this._effectiveModel(typeof msg.model === 'string' && msg.model ? msg.model : this.defaultModel);
     const sid = crypto.randomUUID();
     this.q.insert.run({ sid, title: typeof msg.title === 'string' ? msg.title.slice(0, 200) : null, cwd, model, mode, sandbox: msg.sandbox ? 1 : 0, now: this.clock.now() });
     this.channel.emit({ type: 'session_created', cid: msg.cid, sid });
@@ -550,7 +562,7 @@ class SessionManager {
     this.setCol.last_query_total_usd.run(initialTotal, r.sid);
     const options = {
       cwd: row.cwd,
-      model: row.model,
+      model: this._effectiveModel(row.model),
       permissionMode: row.mode, // 必须显式传入（4.2）
       allowDangerouslySkipPermissions: true,
       settingSources: gate.settingSources,
@@ -561,6 +573,15 @@ class SessionManager {
       env: {
         ...process.env,
         ...(apiKey ? { ANTHROPIC_API_KEY: apiKey } : {}),
+        // 第三方兼容接口：所有请求（包括后台的小模型调用）都走它、都用配置的模型
+        ...(this.baseUrl ? {
+          ANTHROPIC_BASE_URL: this.baseUrl,
+          ANTHROPIC_SMALL_FAST_MODEL: this.defaultModel,
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: this.defaultModel,
+          ANTHROPIC_DEFAULT_SONNET_MODEL: this.defaultModel,
+          ANTHROPIC_DEFAULT_OPUS_MODEL: this.defaultModel,
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        } : {}),
         CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       },

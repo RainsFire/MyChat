@@ -21,6 +21,8 @@
  *   MYCHAT_KEYSTORE=file  密钥存在数据目录的文件里而不是钥匙串（仅测试用）
  *   MYCHAT_FAKE_SDK=1   使用假 SDK，不调用 API、不读取 API key（9.1）
  *   MYCHAT_DAY_LIMIT_USD  当日费用上限，默认 5（D8）
+ *   MYCHAT_API_BASE_URL   兼容 Anthropic API 的第三方接口地址（不设置就用官方 API）
+ *   MYCHAT_MODEL          默认模型；用第三方接口时必须设置，且只能用这个模型
  *   MYCHAT_EXTRA_DENY   额外的拒绝路径，逗号分隔（相对主目录或绝对路径）
  */
 
@@ -58,6 +60,8 @@ function config() {
     relayUrl: process.env.MYCHAT_RELAY_URL || 'ws://localhost:9090',
     username: process.env.MYCHAT_USER || 'admin',
     password: process.env.MYCHAT_PASS || '',
+    apiBaseUrl: process.env.MYCHAT_API_BASE_URL || null,
+    model: process.env.MYCHAT_MODEL || null,
     keystore: process.env.MYCHAT_KEYSTORE === 'file'
       ? new FileKeyStore(path.join(dataDir, 'keys'))
       : new MacKeychain(env === 'production' ? 'mychat' : `mychat-${env}`),
@@ -90,6 +94,11 @@ async function runDaemon(cfg) {
   const fake = isFakeMode();
   const sdk = await loadSdk();
   log.info(`[AGENT] ${fake ? '假 SDK 模式（零费用）' : 'Claude Agent SDK'}`);
+  if (cfg.apiBaseUrl) {
+    if (!/^https:\/\//.test(cfg.apiBaseUrl)) throw new Error('MYCHAT_API_BASE_URL 必须是 https:// 地址（API key 不能明文传输）');
+    if (!cfg.model) throw new Error('使用第三方接口时必须设置 MYCHAT_MODEL');
+    log.info(`[AGENT] 接口 ${cfg.apiBaseUrl}，模型 ${cfg.model}`);
+  }
   let apiKey = null;
   if (!fake) {
     const raw = cfg.keystore.get(API_KEY_NAME);
@@ -105,6 +114,8 @@ async function runDaemon(cfg) {
         getApiKey: () => (fake ? null : apiKey), // 假 SDK 模式拒绝读取 API key（9.1）
         dayLimitUsd: Number(process.env.MYCHAT_DAY_LIMIT_USD) || undefined,
         extraDeny: (process.env.MYCHAT_EXTRA_DENY || '').split(',').map((x) => x.trim()).filter(Boolean),
+        baseUrl: cfg.apiBaseUrl,
+        defaultModel: cfg.model,
       });
     },
   });
@@ -189,7 +200,8 @@ async function main() {
       // 从标准输入读取，不出现在命令行参数里（ps 看不到）
       if (process.stdin.isTTY) console.log('粘贴 API key 后按回车，再按 Ctrl-D：');
       const key = await readStdin();
-      if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) throw new Error('格式不像 Anthropic API key');
+      if (!/^[A-Za-z0-9._-]{20,}$/.test(key)) throw new Error('格式不对：应为 20 位以上的字母、数字、. _ -');
+      if (!key.startsWith('sk-ant-') && !process.env.MYCHAT_API_BASE_URL) console.log('提示：这不是 Anthropic 官方的 key；如果用的是第三方接口，运行 Agent 时要设置 MYCHAT_API_BASE_URL 和 MYCHAT_MODEL');
       cfg.keystore.set(API_KEY_NAME, Buffer.from(key, 'utf8'));
       console.log(`已保存（…${key.slice(-4)}）。重启 Agent 后生效。`);
       return undefined;

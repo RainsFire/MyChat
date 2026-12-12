@@ -40,7 +40,7 @@ const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-home-
 const PROJ = path.join(HOME, 'proj');
 fs.mkdirSync(PROJ);
 
-function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), limitUsd = 5, sdk, pathGuard, settings, maxActive } = {}) {
+function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), limitUsd = 5, sdk, pathGuard, settings, maxActive, baseUrl, defaultModel } = {}) {
   const events = [];
   const logs = [];
   const log = { info() {}, warn: (m) => logs.push(m), error: (m) => logs.push(m) };
@@ -49,7 +49,7 @@ function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), 
   const broker = new ApprovalBroker({ db, channel, clock, log: quiet, onPendingChange: (sid, n) => mgr && mgr.onPendingChange(sid, n) });
   const cost = new CostGuard({ db, clock, limitUsd });
   sdk = sdk || createFakeSdk(sdkCfg);
-  mgr = new SessionManager({ db, channel, broker, sdk, cost, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive });
+  mgr = new SessionManager({ db, channel, broker, sdk, cost, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel });
   const h = mgr.handlers();
   let n = 0;
   const ctx = {
@@ -143,6 +143,28 @@ async function run() {
     assert.strictEqual(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
     assert.strictEqual(env.PATH, process.env.PATH);
     assert.ok(!('ANTHROPIC_API_KEY' in env));
+  });
+
+  await test('第三方兼容接口：所有请求走 baseUrl、只用配置的模型；旧会话的 claude-* 模型被替换', async () => {
+    const t = setup({ baseUrl: 'https://api.example.com', defaultModel: 'glm-5.3' });
+    const sid = await t.create({ model: 'claude-opus-5-5' });
+    await t.turn(sid, 'x');
+    const o = t.lastQuery()._fake.options;
+    assert.strictEqual(o.model, 'glm-5.3');
+    assert.strictEqual(o.env.ANTHROPIC_BASE_URL, 'https://api.example.com');
+    for (const k of ['ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL']) assert.strictEqual(o.env[k], 'glm-5.3', k);
+    t.h.model_list({ cid: 'ml' });
+    await t.until(() => t.last('model_list_result'), 'model_list_result');
+    assert.deepStrictEqual(t.last('model_list_result').models, [{ value: 'glm-5.3', displayName: 'glm-5.3' }]);
+    assert.strictEqual(t.last('model_list_result').default, 'glm-5.3');
+    t.h.set_model({ sid, model: 'claude-sonnet-4-5' });
+    assert.strictEqual(t.db.prepare('SELECT model FROM sessions WHERE sid = ?').get(sid).model, 'glm-5.3');
+    // 不配置时：不注入 ANTHROPIC_BASE_URL
+    const t2 = setup();
+    const sid2 = await t2.create();
+    await t2.turn(sid2, 'x');
+    assert.ok(!('ANTHROPIC_BASE_URL' in t2.lastQuery()._fake.options.env) || t2.lastQuery()._fake.options.env.ANTHROPIC_BASE_URL === process.env.ANTHROPIC_BASE_URL);
+    assert.strictEqual(t2.lastQuery()._fake.options.model, 'claude-opus-5-5');
   });
 
   await test('SEC-16 accountInfo().apiKeySource 不是 API key：拒绝启动，FAILED，写日志', async () => {

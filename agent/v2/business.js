@@ -19,6 +19,8 @@ const { SettingsTrust } = require('./settings-trust');
  * @param {string} [opts.filesDir]
  * @param {string} [opts.home]
  * @param {string[]} [opts.extraDeny] 自定义拒绝项（SEC-14）
+ * @param {string} [opts.baseUrl] 第三方兼容接口
+ * @param {string} [opts.defaultModel]
  */
 function attachBusiness(daemon, opts) {
   const { db, channel, clock, log } = daemon;
@@ -34,6 +36,8 @@ function attachBusiness(daemon, opts) {
     db, channel, broker, cost, clock, log,
     sdk: opts.sdk,
     getApiKey: opts.getApiKey,
+    baseUrl: opts.baseUrl,
+    defaultModel: opts.defaultModel,
     filesDir: opts.filesDir || path.join(os.homedir(), '.mychat-files'),
     home: opts.home,
     pathGuard,
