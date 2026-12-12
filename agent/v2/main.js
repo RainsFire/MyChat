@@ -9,9 +9,13 @@
  *   node agent/v2/main.js rotate-identity 更换 Mac 身份密钥，所有设备需要重新配对
  *   node agent/v2/main.js status          查看连接状态
  *   node agent/v2/main.js set-api-key     从标准输入读取 Anthropic API key，存入钥匙串
+ *   node agent/v2/main.js set-relay-password  从标准输入读取 relay 密码，存入钥匙串
+ *   node agent/v2/main.js install-service [--force]  开机自启（launchd），plist 里不含密码
+ *   node agent/v2/main.js uninstall-service          取消开机自启
  *
  * 环境变量：
- *   MYCHAT_RELAY_URL / MYCHAT_USER / MYCHAT_PASS   relay 地址和账号
+ *   MYCHAT_RELAY_URL / MYCHAT_USER   relay 地址和账号
+ *   MYCHAT_PASS         relay 密码（可选；不设置时从钥匙串读取，推荐用 set-relay-password）
  *   MYCHAT_ENV          production（默认）或 sit；sit 的数据放在 ~/.mychat/sit，钥匙串条目前缀 mychat-sit
  *   MYCHAT_DATA_DIR     覆盖数据目录（测试用）
  *   MYCHAT_KEYSTORE=file  密钥存在数据目录的文件里而不是钥匙串（仅测试用）
@@ -30,6 +34,7 @@ const { attachBusiness } = require('./business');
 const { loadSdk, isFakeMode } = require('./sdk');
 const { MacKeychain, FileKeyStore } = require('./keystore');
 const { controlRequest } = require('./control');
+const service = require('./service');
 
 const API_KEY_NAME = 'anthropic-api-key';
 
@@ -80,7 +85,8 @@ async function runDaemon(cfg) {
     error: (...a) => console.error(new Date().toISOString(), ...a),
   };
   log.info(`[AGENT] MyChat v2 Agent 启动（环境 ${cfg.env}，数据目录 ${cfg.dataDir}）`);
-  if (!cfg.password) log.warn('[AGENT] 没有设置 MYCHAT_PASS');
+  if (!cfg.password) cfg.password = cfg.keystore.get(service.RELAY_PASSWORD)?.toString('utf8') || '';
+  if (!cfg.password) log.warn('[AGENT] 没有 relay 密码：运行 `node agent/v2/main.js set-relay-password`');
   const fake = isFakeMode();
   const sdk = await loadSdk();
   log.info(`[AGENT] ${fake ? '假 SDK 模式（零费用）' : 'Claude Agent SDK'}`);
@@ -186,6 +192,25 @@ async function main() {
       if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) throw new Error('格式不像 Anthropic API key');
       cfg.keystore.set(API_KEY_NAME, Buffer.from(key, 'utf8'));
       console.log(`已保存（…${key.slice(-4)}）。重启 Agent 后生效。`);
+      return undefined;
+    }
+    case 'set-relay-password': {
+      if (process.stdin.isTTY) console.log('输入 relay 密码后按回车，再按 Ctrl-D：');
+      const pw = await readStdin();
+      if (!pw) throw new Error('密码为空');
+      cfg.keystore.set(service.RELAY_PASSWORD, Buffer.from(pw, 'utf8'));
+      console.log(`已保存${process.env.MYCHAT_KEYSTORE === 'file' ? '（测试用文件密钥库）' : '到钥匙串'}。重启 Agent 后生效。`);
+      return undefined;
+    }
+    case 'install-service': {
+      const r = service.install(cfg, { force: process.argv.includes('--force') });
+      console.log(`已安装并启动：${r.label}\n  配置：${r.plistPath}\n  日志：${r.logDir}`);
+      console.log('开机或登录后会自动运行；进程退出时 launchd 会自动重启它。');
+      return undefined;
+    }
+    case 'uninstall-service': {
+      const r = service.uninstall(cfg);
+      console.log(r.existed ? `已停止并移除：${r.label}` : `没有安装 ${r.label}（已确保它没在运行）`);
       return undefined;
     }
     case 'status':
