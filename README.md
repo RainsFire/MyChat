@@ -23,6 +23,10 @@
 2. 双方通过 ECDH 协商出共享密钥
 3. 所有业务消息（chat、permission、mode 等）均加密传输
 
+## v2
+
+v2（`v2` 分支）改用 Claude Agent SDK，加入扫码配对、签名握手、多会话、审批、通知、图片。从 v1 升级请看 [docs/v2-migration.md](docs/v2-migration.md)，设计见 [docs/v2-design.md](docs/v2-design.md)。下面"快速开始"描述的是 v1。
+
 ## 快速开始
 
 ### Relay Server（远程服务器）

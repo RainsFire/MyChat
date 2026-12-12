@@ -147,6 +147,9 @@ function install(cfg, opts = {}) {
   if (env.MYCHAT_PASS) {
     throw new Error('检测到 MYCHAT_PASS 环境变量。开机自启不使用它：请先运行 set-relay-password 把密码存进钥匙串，再取消这个变量后重试');
   }
+  for (const k of ['MYCHAT_RELAY_URL', 'MYCHAT_USER']) {
+    if (!env[k]) throw new Error(`没有设置 ${k}：开机自启会把它写进配置，例如 MYCHAT_RELAY_URL=ws://服务器:9090 MYCHAT_USER=账号 node agent/v2/main.js install-service`);
+  }
   if (!cfg.keystore.get(RELAY_PASSWORD)) throw new Error('钥匙串里没有 relay 密码：先运行 `node agent/v2/main.js set-relay-password`');
   const fake = opts.fake ?? env.MYCHAT_FAKE_SDK === '1';
   if (!fake && !cfg.keystore.get(API_KEY_NAME)) throw new Error('钥匙串里没有 API key：先运行 `node agent/v2/main.js set-api-key`');

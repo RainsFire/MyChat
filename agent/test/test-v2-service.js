@@ -88,6 +88,15 @@ async function main() {
     if (process.platform === 'darwin') execFileSync('plutil', ['-lint', r.plistPath], { stdio: 'pipe' });
   });
 
+  await test('拒绝：没有设置 relay 地址或账号', () => {
+    const t = setup();
+    delete t.env.MYCHAT_RELAY_URL;
+    assert.throws(() => service.install(t.cfg, t.opts), /MYCHAT_RELAY_URL/);
+    t.env.MYCHAT_RELAY_URL = 'ws://x';
+    delete t.env.MYCHAT_USER;
+    assert.throws(() => service.install(t.cfg, t.opts), /MYCHAT_USER/);
+  });
+
   await test('拒绝：钥匙串里没有 relay 密码', () => {
     const t = setup({ password: null });
     assert.throws(() => service.install(t.cfg, t.opts), /set-relay-password/);
