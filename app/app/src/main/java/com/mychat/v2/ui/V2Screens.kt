@@ -131,6 +131,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -739,16 +741,33 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
     val atBottom by remember { derivedStateOf { !list.canScrollForward } }
     var follow by remember { mutableStateOf(true) }
     val dragging by list.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom else if (atBottom) follow = true }
+    // 不在底部时出现了新内容：右下角按钮显示「新消息」
+    var unseen by remember { mutableStateOf(false) }
+    // 自己发出消息时跳到底部看回复（不管之前停在哪里）
+    var sentTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(dragging, atBottom) {
+        if (dragging) follow = atBottom else if (atBottom) follow = true
+        if (atBottom) unseen = false
+    }
     // 注意滚到「最后一项的底部」：scrollToItem(n - 1) 只对齐最后一项的顶部，长回复比屏幕高时会停在中间（2026-12-12 修复）
+    // 新消息 / 新卡片：只在跟随时滚动（2.1.8）。~~原先无条件滚到底~~：往上翻看时来了新回复、或点「加载更早的消息」都会被拉到最下面
     LaunchedEffect(items.size, myRequests.size) {
         val n = list.layoutInfo.totalItemsCount
-        if (n > 0) { list.animateScrollToItem(n - 1); list.scrollToItem(n - 1, BOTTOM); follow = true }
+        if (n == 0) return@LaunchedEffect
+        if (follow) { list.animateScrollToItem(n - 1); list.scrollToItem(n - 1, BOTTOM) } else unseen = true
     }
     LaunchedEffect(items.lastOrNull()?.text?.length) {
         val n = list.layoutInfo.totalItemsCount
-        if (n > 0 && follow && !dragging) list.scrollToItem(n - 1, BOTTOM)
+        if (n > 0 && follow && !dragging) list.scrollToItem(n - 1, BOTTOM) else if (n > 0 && !follow) unseen = true
     }
+    LaunchedEffect(sentTick) {
+        if (sentTick == 0) return@LaunchedEffect
+        follow = true
+        unseen = false
+        val n = list.layoutInfo.totalItemsCount
+        if (n > 0) { list.animateScrollToItem(n - 1); list.scrollToItem(n - 1, BOTTOM) }
+    }
+    val scope = rememberCoroutineScope()
 
     Column(Modifier.fillMaxSize().background(T.bg).imePadding()) {
         val title = session?.title ?: session?.cwd?.substringAfterLast('/')?.ifEmpty { "~" } ?: "会话"
@@ -775,7 +794,8 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
         Hairline()
         ConnBanner(conn)
 
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(start = Gap.l, end = Gap.l, top = Gap.s, bottom = Gap.l)) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = Gap.l, end = Gap.l, top = Gap.s, bottom = Gap.l)) {
             if (items.size >= PAGE) item {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     TextButton({ vm.loadOlder() }) { Text("加载更早的消息", color = T.muted, style = MaterialTheme.typography.labelMedium) }
@@ -786,10 +806,31 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
             items(myRequests, key = { it.reqId }) { r -> if (r.kind == "permission") PermissionCard(vm, r) else QuestionCard(vm, r) }
             item { if (busy && !lastIsStreamingText && myRequests.isEmpty()) TypingDots() else Spacer(Modifier.height(Gap.xs)) }
         }
+            // 往上翻看时：右下角「回到底部」，有新内容时显示「新消息」；点了恢复跟随
+            androidx.compose.animation.AnimatedVisibility(
+                !follow && !atBottom, Modifier.align(Alignment.BottomEnd).padding(end = Gap.l, bottom = Gap.m),
+                enter = fadeIn(), exit = fadeOut(),
+            ) {
+                Row(
+                    Modifier.height(36.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(T.surface)
+                        .clickable {
+                            follow = true
+                            unseen = false
+                            scope.launch { val n = list.layoutInfo.totalItemsCount; if (n > 0) { list.animateScrollToItem(n - 1); list.scrollToItem(n - 1, BOTTOM) } }
+                        }
+                        .padding(horizontal = if (unseen) 12.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Rounded.KeyboardArrowDown, "回到底部", tint = T.accent, modifier = Modifier.size(20.dp))
+                    if (unseen) Text("新消息", style = MaterialTheme.typography.labelMedium, color = T.accent)
+                }
+            }
+        }
 
         if (!readOnly) Composer(
             model = model, busy = busy, enabled = conn.state == ConnState.CONNECTED || conn.state == ConnState.BACKOFF || conn.state == ConnState.WAITING_DESKTOP,
-            onSend = { vm.send(it) }, onStop = { vm.interrupt(false) },
+            onSend = { vm.send(it).also { ok -> if (ok) sentTick++ } }, onStop = { vm.interrupt(false) },
             attachments = attachments, preparing = preparing, onAttach = onAttach, onRemove = vm::removeImage,
             loadModels = { vm.models() }, onModel = { vm.setModel(it) }, modelInfo = modelInfo,
         )
