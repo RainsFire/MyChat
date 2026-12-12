@@ -4,6 +4,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import android.app.Activity
 import android.content.Context
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -155,6 +156,29 @@ enum class Appearance(val key: String, val label: String) {
         }
     }
 }
+
+/** 聊天正文字号（2026-12-12，2.1.9）：只缩放消息正文（助手回复、自己的气泡），不动界面文字。存本机、立即生效 */
+enum class TextSize(val key: String, val label: String, val scale: Float) {
+    Small("small", "小", 0.8f), Standard("standard", "标准", 1f), Large("large", "大", 1.25f), XLarge("xlarge", "特大", 1.5f);
+
+    companion object {
+        private const val PREFS = "mychat_v2_ui"
+        private const val KEY = "text_size"
+        private var state: MutableStateFlow<TextSize>? = null
+
+        fun flow(ctx: Context): StateFlow<TextSize> = state ?: MutableStateFlow(
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null).let { k -> entries.firstOrNull { it.key == k } ?: Standard },
+        ).also { state = it }
+
+        fun set(ctx: Context, s: TextSize) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, s.key).apply()
+            (state ?: flow(ctx) as MutableStateFlow).value = s
+        }
+    }
+}
+
+/** 当前正文字号倍数 */
+val LocalTextScale = compositionLocalOf { 1f }
 
 @Composable
 fun V2Theme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {

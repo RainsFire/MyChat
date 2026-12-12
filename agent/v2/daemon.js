@@ -219,6 +219,18 @@ class AgentDaemon {
       case 'devices':
         conn.send({ event: 'done', devices: this.store.list().map(({ name, deviceId, pairedAt }) => ({ name, deviceId, pairedAt })) });
         return;
+      // 「总是允许」规则（2026-12-12）：手机设置页不再显示，在 Mac 上查看和删除
+      case 'rules':
+        conn.send({ event: 'done', rules: this.db.prepare('SELECT rowid AS id, cwd, rule, created_at AS createdAt FROM allow_rules ORDER BY cwd, created_at').all() });
+        return;
+      case 'rules-remove': {
+        const id = Number(cmd.id);
+        const row = Number.isInteger(id) ? this.db.prepare('SELECT rowid AS id, cwd, rule FROM allow_rules WHERE rowid = ?').get(id) : null;
+        if (row) this.db.prepare('DELETE FROM allow_rules WHERE rowid = ?').run(id);
+        if (row) this.log.info(`[CONTROL] 删除总是允许规则 ${row.rule}（${row.cwd}）`);
+        conn.send({ event: 'done', removed: row || null });
+        return;
+      }
       case 'update-published': {
         const m = this.business?.update?.announce();
         conn.send({ event: 'done', announced: Boolean(m), peer: this.link.state });

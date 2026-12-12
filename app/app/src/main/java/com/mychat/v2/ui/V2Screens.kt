@@ -131,6 +131,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -166,8 +167,11 @@ fun V2App(vm: V2ViewModel) {
         Appearance.Dark -> true
         Appearance.System -> isSystemInDarkTheme()
     }
+    val textSize by remember { TextSize.flow(ctx) }.collectAsState()
     V2Theme(dark = dark) {
-        Box(Modifier.fillMaxSize().background(T.bg)) { V2Root(vm) }
+        CompositionLocalProvider(LocalTextScale provides textSize.scale) {
+            Box(Modifier.fillMaxSize().background(T.bg)) { V2Root(vm) }
+        }
     }
 }
 
@@ -1044,7 +1048,10 @@ private fun ChatItem(vm: V2ViewModel, i: ChatItemEntity) {
             Column(Modifier.fillMaxWidth().padding(top = Gap.xl, bottom = Gap.xs), horizontalAlignment = Alignment.End) {
                 if (i.text.isNotEmpty()) Text(
                     i.text,
-                    style = MaterialTheme.typography.bodyLarge.copy(color = if (withdrawn) T.muted else T.onUserBubble, lineHeight = 23.sp),
+                    style = MaterialTheme.typography.bodyLarge.let { st ->
+                        val sc = LocalTextScale.current
+                        st.copy(color = if (withdrawn) T.muted else T.onUserBubble, fontSize = st.fontSize * sc, lineHeight = 23.sp * sc)
+                    },
                     modifier = Modifier.widthIn(max = maxW)
                         .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp))
                         .background(if (withdrawn) T.surfaceAlt else T.userBubble).padding(horizontal = 14.dp, vertical = 9.dp),
@@ -1430,21 +1437,7 @@ private fun SettingsScreen(vm: V2ViewModel, onBack: () -> Unit, onLogout: () -> 
                 ListRow("本机指纹", vm.fingerprint, leading = { IconTile(Icons.Rounded.Lock, size = 36.dp) }, monoSubtitle = true)
             }
 
-            val allow = info?.optJSONArray("effectiveAllow")
-            if (allow != null && allow.length() > 0) {
-                SectionLabel("「总是允许」的规则")
-                SectionCard(padding = PaddingValues(0.dp), spacing = 0.dp) {
-                    for (k in 0 until allow.length()) {
-                        val o = allow.getJSONObject(k)
-                        if (k > 0) InsetDivider(16.dp)
-                        Column(Modifier.padding(horizontal = Gap.l, vertical = Gap.m), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(o.optString("rule"), fontFamily = Mono, fontSize = 13.sp, color = T.text)
-                            Text(shortPath(o.optString("cwd")), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-
+            // ~~「总是允许」的规则~~（2026-12-12，2.1.9 移除）：只能看不能改、格式难懂；改在 Mac 上用 rules / rules-remove 管理
             info?.optJSONArray("denyList")?.let { deny ->
                 SectionLabel("受保护的路径")
                 SectionCard(padding = PaddingValues(0.dp), spacing = 0.dp) {
@@ -1471,6 +1464,30 @@ private fun SettingsScreen(vm: V2ViewModel, onBack: () -> Unit, onLogout: () -> 
                         trailing = { if (a == appearance) Icon(Icons.Rounded.Check, null, tint = T.accent, modifier = Modifier.size(20.dp)) },
                         onClick = { Appearance.set(ctx, a) },
                     )
+                }
+            }
+
+            SectionLabel("字体大小")
+            val textSize by remember { TextSize.flow(ctx) }.collectAsState()
+            SectionCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
+                    TextSize.entries.forEach { ts ->
+                        val sel = ts == textSize
+                        Column(
+                            Modifier.weight(1f).height(64.dp).clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) T.accent.copy(alpha = 0.12f) else T.surfaceAlt)
+                                .border(if (sel) 1.5.dp else 0.dp, if (sel) T.accent else Color.Transparent, RoundedCornerShape(12.dp))
+                                .clickable { TextSize.set(ctx, ts) },
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+                        ) {
+                            Text("A", fontSize = 17.sp * ts.scale, fontWeight = FontWeight.SemiBold, color = if (sel) T.accent else T.text)
+                            Text(ts.label, style = MaterialTheme.typography.labelSmall, color = if (sel) T.accent else T.muted)
+                        }
+                    }
+                }
+                // 预览：和聊天正文同样的渲染
+                CompositionLocalProvider(LocalTextScale provides textSize.scale) {
+                    Markdown("预览：这是聊天里的正文，**加粗**和 `代码` 也会一起变大或变小。", Modifier.fillMaxWidth().padding(top = Gap.s))
                 }
             }
 

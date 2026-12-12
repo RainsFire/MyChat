@@ -1,6 +1,6 @@
 # MyChat v1 → v2 迁移说明
 
-> 文档版本：与 `docs/v2-design.md` 第 4.5 版同步（2026-12-12，App 2.1.8）。日常运维见第 9 节。
+> 文档版本：与 `docs/v2-design.md` 第 4.6 版同步（2026-12-12，App 2.1.9）。日常运维见第 9 节。
 
 > 适用：线上正在运行 v1.5（`agent/agent.js` + 1.x App），准备换成 v2（`agent/v2/main.js` + 2.0 App）。
 > 预计停机 10～15 分钟。每一步都有验证方法，出问题可以按第 7 节回滚。
@@ -247,3 +247,12 @@ agent/scripts/setup-gateway.sh prod        # SIT 用 sit
 - 加 GPT：`set-key openai-api-key`，然后在 `gateway` 的 `models` 里加一项 `{"id": "gpt-…", "name": "…", "vision": true, "upstream": "openai/gpt-…", "upstreamKey": "openai-api-key"}`。
 - 兼容 Anthropic 格式的中转站不需要网关：加一个带 `baseUrl` 和 `keyName` 的 provider 即可（key 用 `set-key <名字>-api-key` 存）。
 - 排查：网关日志 `<数据目录>/gateway/litellm.log`；Agent 日志里搜 `[GATEWAY]`。
+
+### 9.7 "总是允许"的规则（2026-12-12）
+
+手机上点"总是允许"保存的规则，App 2.1.9 起不在设置页显示，照常保存和生效。在 Mac 上管理：
+
+```bash
+node agent/v2/main.js rules              # 列出（编号、规则、目录、时间）
+node agent/v2/main.js rules-remove <编号> # 删除一条；已在运行的会话重启后生效
+```

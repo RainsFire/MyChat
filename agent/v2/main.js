@@ -9,6 +9,8 @@
  *   node agent/v2/main.js rotate-identity 更换 Mac 身份密钥，所有设备需要重新配对
  *   node agent/v2/main.js status          查看连接状态
  *   node agent/v2/main.js set-api-key     从标准输入读取 Anthropic API key，存入钥匙串
+ *   node agent/v2/main.js rules             列出「总是允许」的规则（手机上点"总是允许"时保存的）
+ *   node agent/v2/main.js rules-remove <编号>  删除一条规则（已在运行的会话重启后生效）
  *   node agent/v2/main.js set-key <名字>  从标准输入读取其他接口的 key（如 gemini-api-key、openai-api-key），存入钥匙串（4.10）
  *   node agent/v2/main.js set-relay-password  从标准输入读取 relay 密码，存入钥匙串
  *   node agent/v2/main.js install-service [--force]  开机自启（launchd），plist 里不含密码
@@ -193,6 +195,16 @@ async function main() {
       return simple(cfg, { cmd: 'devices' }, (ev) => {
         if (ev.devices.length === 0) console.log('没有已配对的设备。');
         for (const d of ev.devices) console.log(`${d.name}\t${d.deviceId}\t${new Date(d.pairedAt).toLocaleString()}`);
+      });
+    case 'rules':
+      return simple(cfg, { cmd: 'rules' }, (ev) => {
+        if (ev.rules.length === 0) console.log('没有「总是允许」的规则。');
+        for (const r of ev.rules) console.log(`${String(r.id).padStart(4)}  ${r.rule}\n      目录 ${r.cwd} · ${new Date(r.createdAt).toLocaleString()}`);
+      });
+    case 'rules-remove':
+      if (!arg) throw new Error('用法：rules-remove <编号>（编号见 rules）');
+      return simple(cfg, { cmd: 'rules-remove', id: arg }, (ev) => {
+        console.log(ev.removed ? `已删除：${ev.removed.rule}（${ev.removed.cwd}）。已在运行的会话重启后生效。` : '没有这个编号。');
       });
     case 'unpair':
       if (!arg) throw new Error('用法：unpair <设备名或 deviceId>');

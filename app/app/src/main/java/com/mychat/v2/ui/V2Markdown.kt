@@ -60,7 +60,11 @@ import org.commonmark.node.Code
  * 表格用 Compose 原生绘制（[MdTable]），~~Markwon TablePlugin~~ 在自定义行高下单元格重叠。
  */
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier, fontSize: TextUnit = 16.sp, lineHeight: TextUnit = 26.sp) {
+fun Markdown(text: String, modifier: Modifier = Modifier, baseFontSize: TextUnit = 16.sp, baseLineHeight: TextUnit = 26.sp) {
+    // 设置里的「字体大小」（2.1.9）
+    val sc = LocalTextScale.current
+    val fontSize = baseFontSize * sc
+    val lineHeight = baseLineHeight * sc
     val blocks = remember(text) { MarkdownBlocks.split(text) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEachIndexed { i, b ->
@@ -79,7 +83,9 @@ private fun MarkdownText(text: String, modifier: Modifier, fontSize: TextUnit, l
     val ctx = LocalContext.current
     val t = T
     val density = LocalDensity.current
-    val markwon = remember(t) { buildMarkwon(ctx, t, with(density) { 12.sp.toPx() }) }
+    val sc = LocalTextScale.current
+    // 代码块字号和边距也跟着缩放；倍数变了要重新建 Markwon（key 里带上）
+    val markwon = remember(t, sc) { buildMarkwon(ctx, t, with(density) { 12.sp.toPx() } * sc) }
     val lineHeightPx = with(density) { lineHeight.toPx() }.toInt()
     // 解析放到后台线程，主线程只排版（2.1.5）。首次显示同步解析：否则先空后满，打开会话时滚动位置会跳
     var parsed by remember(markwon) { mutableStateOf(text to markwon.toMarkdown(text)) }
@@ -100,7 +106,7 @@ private fun MarkdownText(text: String, modifier: Modifier, fontSize: TextUnit, l
         },
         update = { tv ->
             // 内容和样式都没变就不重新解析排版（列表重组时其他消息、其他块也会走到这里）
-            val key = src.hashCode() * 31 + t.hashCode() + lineHeightPx
+            val key = src.hashCode() * 31 + t.hashCode() + lineHeightPx + fontSize.value.hashCode() * 7
             if (tv.tag == key) return@AndroidView
             tv.tag = key
             tv.setTextColor(t.text.toArgb())
