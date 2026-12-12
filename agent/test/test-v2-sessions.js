@@ -539,6 +539,47 @@ async function run() {
     assert.deepStrictEqual(t.lastQuery()._fake.options.settingSources, ['project']);
   });
 
+  await test('SS-14 删除：空闲 / 未启动直接删；执行中（等审批、有排队）时审批取消、本轮 interrupted、排队 cancelled、进程关闭', async () => {
+    const t = setup({ sdkCfg: { scripts: { b: [{ tool: 'Bash', input: { command: 'ls' } }, { text: 'done' }] }, defaultScript: 'b' } });
+    // 未启动（CLOSED）
+    const a = await t.create();
+    const c1 = t.cid();
+    t.h.session_delete({ cid: c1, sid: a });
+    assert.deepStrictEqual(t.last('session_deleted'), { type: 'session_deleted', cid: c1, sid: a });
+    assert.strictEqual(t.db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
+    // 执行中：等待审批 + 一条排队
+    const b = await t.create();
+    const running = t.send(b, 'go');
+    await t.until(() => t.of('permission_request').length === 1, 'permission_request');
+    const queued = t.send(b, 'later');
+    t.h.session_delete({ cid: t.cid(), sid: b });
+    const done = (cid) => t.of('turn_complete').find((e) => e.cids.includes(cid));
+    assert.strictEqual(done(running).outcome, 'interrupted');
+    assert.strictEqual(done(queued).outcome, 'cancelled');
+    assert.strictEqual(t.last('request_cancelled').reason, 'session_closed');
+    assert.strictEqual(t.lastQuery()._fake.closed, true, "SDK query 已关闭");
+    assert.strictEqual(t.db.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0);
+    assert.strictEqual(t.db.prepare('SELECT COUNT(*) AS n FROM input_queue').get().n, 0);
+    assert.strictEqual(t.mgr._activeCount(), 0);
+    // 再操作已删除的会话 → session_not_found
+    t.send(b, 'x');
+    assert.strictEqual(t.last('error').code, 'session_not_found');
+    t.h.session_list({ cid: t.cid() });
+    assert.deepStrictEqual(t.last('session_list_result').sessions, []);
+  });
+
+  await test('SS-14 启动中删除：启动完成后自行关闭，不进入 IDLE', async () => {
+    const t = setup();
+    const sid = await t.create();
+    t.send(sid, 'x');
+    await t.until(() => t.mgr.rt.get(sid)?.state === 'STARTING', 'STARTING');
+    t.h.session_delete({ cid: t.cid(), sid });
+    await tick(); await tick(); await tick();
+    assert.strictEqual(t.mgr._activeCount(), 0);
+    assert.ok(!t.mgr.rt.has(sid));
+    assert.strictEqual(t.of('turn_start').length, 0);
+  });
+
   console.log(results.join('\n'));
   console.log(`\n通过: ${passed}, 失败: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -50,6 +51,31 @@ interface V2Dao {
 
     @Query("SELECT * FROM sessions")
     fun sessions(): List<SessionEntity>
+
+    @Query("DELETE FROM sessions WHERE sid = :sid")
+    fun deleteSessionRow(sid: String)
+
+    @Query("DELETE FROM chat_items WHERE sid = :sid")
+    fun deleteItemsOf(sid: String)
+
+    @Query("DELETE FROM turns WHERE sid = :sid")
+    fun deleteTurnsOf(sid: String)
+
+    @Query("DELETE FROM requests WHERE sid = :sid")
+    fun deleteRequestsOf(sid: String)
+
+    @Query("DELETE FROM settings_reviews WHERE sid = :sid")
+    fun deleteReviewsOf(sid: String)
+
+    /** 删除一个会话的全部本地数据 */
+    @Transaction
+    fun deleteSession(sid: String) {
+        deleteItemsOf(sid)
+        deleteTurnsOf(sid)
+        deleteRequestsOf(sid)
+        deleteReviewsOf(sid)
+        deleteSessionRow(sid)
+    }
 
     @Query("SELECT * FROM sessions WHERE sid = :sid")
     fun session(sid: String): SessionEntity?

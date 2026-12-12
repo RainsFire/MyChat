@@ -137,6 +137,7 @@ class SessionManager {
       queueCount: this.db.prepare('SELECT COUNT(*) AS n FROM input_queue WHERE sid = ?'),
       dequeue: this.db.prepare('DELETE FROM input_queue WHERE cid = ?'),
       queueSids: this.db.prepare('SELECT DISTINCT sid FROM input_queue'),
+      del: this.db.prepare('DELETE FROM sessions WHERE sid = ?'),
     };
     this.setCol = {};
     for (const c of ['sdk_session_id', 'title', 'model', 'mode', 'last_active_at', 'crash_count', 'failed', 'running_turn']) {
@@ -245,6 +246,7 @@ class SessionManager {
       session_list: (m) => this.sessionList(m),
       session_create: (m) => this.sessionCreate(m),
       session_open: (m) => this.sessionOpen(m),
+      session_delete: (m) => this.sessionDelete(m),
       permission_response: (m) => this.broker.respondPermission(m),
       question_response: (m) => this.broker.respondQuestion(m),
     };
@@ -417,6 +419,30 @@ class SessionManager {
     return undefined;
   }
 
+  /**
+   * session_delete {sid}（11.4）：任何状态都可以删除。
+   * 排队消息全部 cancelled，挂起审批以 session_closed 取消，执行中的一轮以 interrupted 结束，然后关掉 SDK 进程、删除索引。
+   * 不删除 SDK 的 transcript；STARTING 中的会话在启动完成后发现已删除，自行关闭。
+   */
+  sessionDelete(msg) {
+    const row = this._sessionOrErr(msg);
+    if (!row) return;
+    const r = this._rt(row.sid);
+    r.deleted = true;
+    this._cancelQueued(row.sid, 'cancelled');
+    this.broker.cancel(row.sid, 'session_closed');
+    if (r.turn) this._endTurn(r, 'interrupted');
+    if (r.idleTimer) {
+      this.clock.clearTimeout(r.idleTimer);
+      r.idleTimer = null;
+    }
+    this._teardown(r);
+    this.q.del.run(row.sid);
+    this.rt.delete(row.sid);
+    this.log.info?.(`[SESSION ${row.sid.slice(0, 8)}] 已删除（原状态 ${r.state}）`);
+    this.channel.emit({ type: 'session_deleted', cid: msg.cid, sid: row.sid });
+  }
+
   _checkCwd(p) {
     if (typeof p !== 'string' || !p) throw Object.assign(new Error('missing cwd'), { code: 'invalid_request' });
     if (this.pathGuard.checkDir) return this.pathGuard.checkDir(p);
@@ -485,6 +511,7 @@ class SessionManager {
     r.pumping = true;
     try {
       for (;;) {
+        if (r.deleted) return;
         const queue = this.q.queue.all(sid);
         if (queue.length === 0) return;
         if (r.state === S.FAILED) {
@@ -591,6 +618,10 @@ class SessionManager {
       this._crashed(r, 'start failed');
       return false;
     }
+    if (r.deleted) {
+      this._teardown(r); // 启动期间会话被删除
+      return false;
+    }
     r.lastActive = this.clock.now();
     r.settingsSnapshot = gate.snapshot || {};
     r.closeAfterTurn = null;
@@ -611,6 +642,7 @@ class SessionManager {
 
   _crashed(r, why) {
     const row = this.q.get.get(r.sid);
+    if (!row) return; // 已删除
     const n = row.crash_count + 1;
     this.setCol.crash_count.run(n, r.sid);
     if (n >= MAX_CRASHES) {

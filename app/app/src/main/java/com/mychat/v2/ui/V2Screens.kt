@@ -117,6 +117,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import com.mychat.v2.data.SessionEntity
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -424,12 +430,16 @@ private fun Step(n: Int, text: String, extra: (@Composable () -> Unit)? = null) 
 
 // ============================ 会话列表 ============================
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings: () -> Unit) {
     val sessions by vm.sessions.collectAsState()
     val conn by vm.connection.collectAsState()
     val statusMap by vm.status.collectAsState()
     var picking by remember { mutableStateOf(false) }
+    var menuSid by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<SessionEntity?>(null) }
+    val haptic = LocalHapticFeedback.current
     LaunchedEffect(conn.state) { if (conn.state == ConnState.CONNECTED) vm.refreshSessions() }
     Scaffold(
         containerColor = T.bg,
@@ -469,8 +479,15 @@ private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings
                         val bottom = if (idx == sessions.lastIndex) 16.dp else 0.dp
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(T.surfaceAlt)) {
                         if (idx > 0) HorizontalDivider(Modifier.padding(start = 66.dp), thickness = 0.5.dp, color = T.outline)
+                        Box {
                         Row(
-                            Modifier.fillMaxWidth().clickable { onOpen(s.sid) }.padding(horizontal = 14.dp, vertical = 12.dp),
+                            Modifier.fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onOpen(s.sid) },
+                                    onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menuSid = s.sid },
+                                    onLongClickLabel = "更多操作",
+                                )
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (s.readOnly) IconTile(Icons.Rounded.History, tint = T.onAccent, bg = T.faint, size = 38.dp) else IconTile(Icons.Rounded.Folder, tint = T.onAccent, bg = T.accent, size = 38.dp)
@@ -493,11 +510,32 @@ private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings
                             Spacer(Modifier.width(6.dp))
                             Icon(Icons.Rounded.ChevronRight, null, tint = T.faint, modifier = Modifier.size(18.dp))
                         }
+                        // 长按菜单（iOS 上下文菜单式）
+                        DropdownMenu(menuSid == s.sid, { menuSid = null }, Modifier.background(T.surface).widthIn(min = 200.dp), offset = DpOffset(Gap.l, 0.dp)) {
+                            DropdownMenuItem(
+                                { Text("删除会话", style = MaterialTheme.typography.titleSmall.copy(color = T.danger, fontWeight = FontWeight.Normal)) },
+                                onClick = { menuSid = null; confirmDelete = s },
+                                trailingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = T.danger, modifier = Modifier.size(20.dp)) },
+                            )
+                        }
+                        }
                         }
                     }
                 }
             }
         }
+    }
+    confirmDelete?.let { s ->
+        val name = s.title ?: s.cwd?.substringAfterLast('/')?.ifEmpty { "~" } ?: "会话"
+        val busy = statusMap[s.sid]?.optBoolean("busy") == true
+        ConfirmDialog(
+            "删除「$name」？",
+            if (s.readOnly) "这些旧版本的聊天记录只保存在本机，删除后无法恢复。"
+            else (if (busy) "这个会话正在执行，删除会先停止它。" else "") + "手机上的聊天记录会被删除；Mac 上 Claude 自己的会话记录文件保留，项目文件不受影响。",
+            "删除", danger = true,
+            onConfirm = { confirmDelete = null; vm.deleteSession(s.sid, localOnly = s.readOnly) },
+            onDismiss = { confirmDelete = null },
+        )
     }
     if (picking) DirPickerSheet(vm, onDismiss = { picking = false }) { cwd ->
         picking = false
@@ -595,7 +633,7 @@ private fun ConfirmDialog(title: String, body: String, confirm: String, danger: 
         title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(Gap.m)) { Text(body, style = MaterialTheme.typography.bodyMedium.copy(color = T.muted)); extra?.invoke() } },
         confirmButton = { TextButton(onConfirm) { Text(confirm, color = if (danger) T.danger else T.accent, fontWeight = FontWeight.SemiBold) } },
-        dismissButton = { TextButton(onDismiss) { Text("取消", color = T.muted, fontWeight = FontWeight.Medium) } },
+        dismissButton = { TextButton(onDismiss) { Text("取消", color = T.accent, fontWeight = FontWeight.Medium) } },
     )
 }
 

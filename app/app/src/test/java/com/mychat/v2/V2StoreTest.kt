@@ -17,6 +17,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import com.mychat.v2.data.SessionEntity
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
@@ -65,6 +66,25 @@ class V2StoreTest {
         assertEquals(0, store.lastSeq)
         assertEquals("EP2", V2Store(db).epoch)
         assertNull(db.dao().request("r1"))
+    }
+
+    @Test
+    fun sessionDeleted_removesLocalData_listPrunesSessionsGoneFromMac() {
+        val other = "22222222-2222-4222-8222-222222222222"
+        commit(ev("session_created", "cid" to "c0"))
+        commit(ev("session_created", "cid" to "c00").put("sid", other))
+        store.addLocalUserMessage(sid, "c1", "你好")
+        commit(ev("permission_request", "reqId" to "r1", "toolName" to "Bash", "input" to JSONObject(), "expiresInSec" to 60))
+        commit(ev("session_deleted", "cid" to "c2"))
+        assertNull(db.dao().session(sid))
+        assertTrue(items().isEmpty())
+        assertNull(db.dao().request("r1"))
+        assertTrue(db.dao().session(other) != null) // 别的会话不受影响
+        // 会话列表里没有了的会话（在别处删除）本地也删掉；只读的 v1 历史保留
+        db.dao().putSession(SessionEntity("v1", title = "v1 历史", readOnly = true))
+        commit(ev("session_list_result", "cid" to "c3", "sessions" to JSONArray()))
+        assertNull(db.dao().session(other))
+        assertTrue(db.dao().session("v1") != null)
     }
 
     @Test

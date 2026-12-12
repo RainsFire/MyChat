@@ -120,6 +120,16 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
         }
     }
 
+    fun deleteSession(sid: String, localOnly: Boolean) {
+        viewModelScope.launch {
+            try {
+                repo.deleteSession(sid, localOnly) // 列表里消失就是反馈，不再弹提示
+            } catch (e: Exception) {
+                toast.value = "删除失败：${e.message}"
+            }
+        }
+    }
+
     suspend fun listDir(path: String): Result<JSONObject> = runCatching {
         val r = repo.listDir(path)
         if (r.optString("type") == "error") throw IllegalStateException(r.optString("code"))

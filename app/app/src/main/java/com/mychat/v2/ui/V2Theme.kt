@@ -139,6 +139,7 @@ fun V2Theme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Un
             surfaceVariant = t.surfaceAlt, onSurfaceVariant = t.muted, outline = t.outline, outlineVariant = t.outline,
             error = t.danger, errorContainer = t.dangerSoft, surfaceContainer = t.surface, surfaceContainerHigh = t.surface,
             surfaceContainerLow = t.surface, surfaceContainerHighest = t.surfaceAlt, surfaceContainerLowest = t.bg,
+            surfaceTint = t.surface, // 不按高度叠加强调色（对话框、底部面板保持纯白 / 纯黑，iOS 风格）
         )
     } else {
         lightColorScheme(
@@ -147,6 +148,7 @@ fun V2Theme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Un
             surfaceVariant = t.surfaceAlt, onSurfaceVariant = t.muted, outline = t.outline, outlineVariant = t.outline,
             error = t.danger, errorContainer = t.dangerSoft, surfaceContainer = t.surface, surfaceContainerHigh = t.surface,
             surfaceContainerLow = t.surface, surfaceContainerHighest = t.surfaceAlt, surfaceContainerLowest = t.bg,
+            surfaceTint = t.surface, // 不按高度叠加强调色（对话框、底部面板保持纯白 / 纯黑，iOS 风格）
         )
     }
     CompositionLocalProvider(LocalTokens provides t) {

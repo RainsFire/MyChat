@@ -178,8 +178,13 @@ class V2Store(
 
             "session_created" -> dao.putSession((dao.session(e.getString("sid")) ?: SessionEntity(e.getString("sid"))).copy(lastActiveAt = now()))
 
+            "session_deleted" -> sid?.let { dao.deleteSession(it) }
+
             "session_list_result" -> {
                 val arr = e.optJSONArray("sessions") ?: JSONArray()
+                // Mac 上已经没有的会话（在别处删掉了）本地也删掉；只读的 v1 历史只在本机，保留
+                val alive = (0 until arr.length()).map { arr.getJSONObject(it).getString("sid") }.toSet()
+                dao.sessions().filter { !it.readOnly && it.sid !in alive }.forEach { dao.deleteSession(it.sid) }
                 for (i in 0 until arr.length()) {
                     val s = arr.getJSONObject(i)
                     val old = dao.session(s.getString("sid"))

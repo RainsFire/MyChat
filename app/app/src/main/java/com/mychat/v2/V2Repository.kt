@@ -178,6 +178,22 @@ class V2Repository(
         return r.getString("sid")
     }
 
+    /** 删除会话：Mac 端关闭并删除索引，收到 session_deleted 后本地数据随之删除；只读的 v1 历史只删本地 */
+    suspend fun deleteSession(sid: String, localOnly: Boolean = false) {
+        if (localOnly) {
+            val done = CompletableDeferred<Unit>()
+            sched.post { store.db().dao().deleteSession(sid); done.complete(Unit) }
+            done.await()
+            return
+        }
+        val r = request(JSONObject().put("type", "session_delete").put("sid", sid))
+        if (r.optString("type") == "error") {
+            // Mac 上已经没有这个会话了：本地照样删掉
+            if (r.optString("code") == "session_not_found") return deleteSession(sid, localOnly = true)
+            throw V2Error(r.optString("code"), r.optString("message"))
+        }
+    }
+
     // ---------------- 会话与消息 ----------------
 
     fun openSession(sid: String, before: String? = null) =
