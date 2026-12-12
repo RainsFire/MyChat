@@ -494,6 +494,19 @@ async function run() {
     assert.strictEqual(t.last('error').code, 'invalid_request');
   });
 
+  await test('HI-01 历史里不显示 SDK 插入的"用户"消息（后台任务通知等，origin.kind ≠ human）；工具结果照常（2026-12-12）', async () => {
+    const t = setup();
+    const sid = await t.create();
+    const h = (m) => t.mgr._historyItem(m, sid);
+    const notice = '<task-notification>\n<task-id>x</task-id>\n<status>stopped</status>\n</task-notification>';
+    assert.strictEqual(h({ type: 'user', uuid: 'a', origin: { kind: 'task-notification' }, message: { content: notice } }), null);
+    assert.strictEqual(h({ type: 'user', uuid: 'b', origin: { kind: 'peer' }, message: { content: [{ type: 'text', text: 'report' }] } }), null);
+    assert.deepStrictEqual(h({ type: 'user', uuid: 'c', origin: { kind: 'human' }, message: { content: '你好' } }).blocks, [{ type: 'text', text: '你好' }]);
+    assert.deepStrictEqual(h({ type: 'user', uuid: 'd', message: { content: '你好' } }).blocks, [{ type: 'text', text: '你好' }]);
+    const tr = h({ type: 'user', uuid: 'e', origin: { kind: 'task-notification' }, message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } });
+    assert.strictEqual(tr.blocks[0].type, 'tool_result');
+  });
+
   await test('session_create 校验 cwd：不存在 → path_not_found；主目录之外 → path_denied；无效 sid → invalid_request', async () => {
     const t = setup();
     t.h.session_create({ cid: 'a', cwd: path.join(HOME, 'nope') });

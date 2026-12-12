@@ -578,8 +578,11 @@ class SessionManager {
     const content = typeof m.message?.content === 'string' ? [{ type: 'text', text: m.message.content }] : m.message?.content || [];
     const blocks = [];
     let n = 0;
+    // SDK 自己插入的"用户"消息（后台任务通知、子代理汇报等）：origin.kind 不是 human。
+    // 不是用户发的，不显示成用户气泡（2026-12-12）；工具结果照常
+    const injected = m.type === 'user' && m.origin && m.origin.kind && m.origin.kind !== 'human';
     for (const b of content) {
-      if (b.type === 'text') blocks.push({ type: 'text', text: b.text });
+      if (b.type === 'text') { if (!injected) blocks.push({ type: 'text', text: b.text }); }
       else if (b.type === 'image') {
         // 6.1：不返回原图 base64；缩略图很小，直接内联（DV-8），原图下载在 v2.1
         const i = n++;

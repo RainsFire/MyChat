@@ -3,7 +3,7 @@
 > 状态：**已定稿（第 3 版，评审通过）**。已经过一次自审（第 2 版）和三路独立审核（安全、一致性、可行性，第 3 版），评审记录见第十部分。
 > 分支：`v2`（从 `v1` 拉出；`v1` 继续维护线上 v1.5）
 > SDK 基准版本：`@anthropic-ai/claude-agent-sdk@0.3.331`（2026-11-23 发布，锁定精确版本）
-> **文档版本：第 4.8 版（2026-12-12），与 `v2` 分支代码同步；对应 App 2.1.11（versionCode 14）。** 文档与代码在同一个提交里修改，用 `git log -- docs/v2-design.md` 可以查到每一版对应的代码；修订记录见文末"第十二部分"。
+> **文档版本：第 4.9 版（2026-12-12），与 `v2` 分支代码同步；对应 App 2.1.11（versionCode 14）。** 文档与代码在同一个提交里修改，用 `git log -- docs/v2-design.md` 可以查到每一版对应的代码；修订记录见文末"第十二部分"。
 > 第 4 版的改动以"（2026-12-12）"标注；被取代的内容用删除线保留，便于对照。
 > **初次阅读？** 先看 [学习指南 `v2-guide.md`](./v2-guide.md)：它介绍理解本文档所需的前置知识（架构、密码学、可靠通信、状态机、安全、SDK、Android、测试），并解释每个设计决定背后的原因。
 
@@ -592,7 +592,7 @@ Mac：main.js publish-apk <apk>          App
 | `session_list_result` | `cid, sessions[]` | 2.0 | |
 | `session_created` | `cid, sid, session` | 2.0 | （2026-12-12）带上会话信息（同 `session_list_result` 的条目），Mac 上新建的会话手机能直接显示；Mac 本机新建时 `cid` 为 null |
 | `user_echo` | `sid, cid, text, origin` | 2.1.2 | （2026-12-12）Mac 本机发出的消息（4.8），App 补一条已送达的用户消息；同一 cid 只显示一次 |
-| `session_history` | `cid, sid, before, messages[], hasMore` | 2.0 | 图片只返回缩略图引用 |
+| `session_history` | `cid, sid, before, messages[], hasMore` | 2.0 | 图片只返回缩略图引用。（2026-12-12）SDK 自己插入的"用户"消息（`origin.kind` 不是 `human`，如后台任务通知 `<task-notification>`、子代理汇报）不返回文字，避免显示成用户气泡；其中的工具结果照常 |
 | `session_renamed` / `session_deleted` | `cid, sid` | 2.1 | |
 | `dir_list_result` | `cid, path, entries: [{name, isDir}]` | 2.0 | 拒绝列表中的条目不返回 |
 | `dir_create_result` | `cid, path` | 2.1.11 | 新目录的真实路径；失败返回 `error`：`already_exists` / `path_denied` / `invalid_request` / `path_not_found` |
@@ -972,6 +972,7 @@ Mac：main.js publish-apk <apk>          App
 | SS-13 | 重命名 | `renameSession` 被调用 | 2.1 | 自动 |
 | SS-14 | 删除（各种状态下） | 行为符合 11.4 | 2.1 | 自动 |
 | SS-15 | 目录浏览 | 拒绝列表中的目录不显示 | 2.0 | 自动 + 真机 |
+| HI-01 | （2026-12-12）历史里有 SDK 插入的后台任务通知 | 不显示成用户气泡；用户自己的消息、工具结果照常 | Agent | 自动 |
 | SS-16 | Mac 本机指挥（2026-12-12） | `session-new` 推送带会话信息的 `session_created`；`say` 先推 `user_echo` 再正常执行；`session-status` 反映忙闲；手机实时显示 | 2.1.2 | 自动 + 真机 |
 | SS-17 | MCP 配置（2026-12-12） | `mcp.json` 传给 SDK；改了下次启动生效；缺失或内容有误不影响启动 | 2.1.2 | 自动 |
 | SS-18 | 全部放行（2026-12-12） | SDK 以 `default` 启动；权限请求自动批准、不推送；提问仍推送；受保护路径仍由 `disallowedTools` 拒绝 | 2.1.0 | 自动 + 真实 SDK |
@@ -1568,3 +1569,4 @@ stateDiagram-v2
 | 第 4.6 版 | 2026-12-12 | 2.1.9（12） | 设置页不再显示"总是允许"规则，Mac 新增 `rules` / `rules-remove`；新增字体大小设置（7.2、7.3、UI-12） |
 | 第 4.7 版 | 2026-12-12 | 2.1.10（13） | 字体大小加大：大 1.5 倍、特大 2.25 倍（7.3） |
 | 第 4.8 版 | 2026-12-12 | 2.1.11（14） | 新建会话时可新建文件夹（`dir_create`、DIR-01）；取消同时运行会话数的上限（4.5、SS-08b） |
+| 第 4.9 版 | 2026-12-12 | 2.1.11（14），仅 Agent | 历史里不再把 SDK 插入的后台任务通知显示成用户消息（5.x `session_history`、HI-01） |
