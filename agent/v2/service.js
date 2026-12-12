@@ -29,6 +29,10 @@ function v1LabelFor(env) {
   return env === 'production' ? 'com.mychat.agent' : `com.mychat.agent.${env}`;
 }
 
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function xml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -165,7 +169,14 @@ function install(cfg, opts = {}) {
   fs.renameSync(tmp, spec.plistPath);
   if (opts.load !== false) {
     lc.bootout(spec.label); // 已加载就先卸载，让新配置生效
-    lc.bootstrap(spec.plistPath);
+    // bootout 是异步的：没卸载完就 bootstrap 会报 "5: Input/output error"
+    for (let i = 0; i < 50 && lc.loaded(spec.label); i++) sleepMs(200);
+    try {
+      lc.bootstrap(spec.plistPath);
+    } catch (e) {
+      sleepMs(1000);
+      lc.bootstrap(spec.plistPath);
+    }
     lc.kickstart(spec.label);
   }
   return { label: spec.label, plistPath: spec.plistPath, logDir: spec.logDir };

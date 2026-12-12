@@ -124,6 +124,18 @@ async function main() {
     service.install(t.cfg, { ...t.opts, force: true });
   });
 
+  await test('重装：等旧服务卸载完再加载；bootstrap 失败重试一次', () => {
+    const t = setup();
+    let loadedChecks = 0;
+    let fails = 1;
+    t.lc.loaded = (label) => (label.includes('v2') ? ++loadedChecks < 3 : false); // 前两次还在
+    t.lc.bootstrap = (p) => { t.calls.push(['bootstrap', p]); if (fails-- > 0) throw new Error('5: Input/output error'); };
+    service.install(t.cfg, t.opts);
+    assert.strictEqual(loadedChecks, 3);
+    assert.strictEqual(t.calls.filter((c) => c[0] === 'bootstrap').length, 2);
+    assert(t.calls.some((c) => c[0] === 'kickstart'));
+  });
+
   await test('只写文件不加载（load: false）', () => {
     const t = setup();
     service.install(t.cfg, { ...t.opts, load: false });
