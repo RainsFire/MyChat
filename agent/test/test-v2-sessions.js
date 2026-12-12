@@ -494,6 +494,32 @@ async function run() {
     assert.strictEqual(t.last('error').code, 'invalid_request');
   });
 
+  await test('SM-61 不属于本轮的 result（user_message_uuids 不含本轮 cid）被忽略，本轮的回复照常送达（2026-12-12）', async () => {
+    const t = setup({ sdkCfg: { scripts: { g: [{ foreignResult: true }, { text: '真正的回复' }] }, defaultScript: 'g' } });
+    const sid = await t.create();
+    const done = await t.turn(sid, '挑问题');
+    assert.strictEqual(done.outcome, 'completed');
+    assert.strictEqual(t.of('turn_complete').length, 1);
+    const blocks = t.of('assistant_block').filter((e) => e.final);
+    assert.ok(blocks.some((b) => b.turnId === done.turnId && b.text === '真正的回复'), '回复属于本轮');
+    assert.strictEqual(t.mgr.stateOf(sid), 'IDLE');
+  });
+
+  await test('SM-62 result 不带消息 ID、提前结束本轮后才到的正文：开一个没有 cid 的一轮推送，不丢（2026-12-12）', async () => {
+    const t = setup({ sdkCfg: { scripts: { g: [{ bareResult: true }, { text: '迟到的回复' }] }, defaultScript: 'g' } });
+    const sid = await t.create();
+    await t.turn(sid, '挑问题');
+    await t.until(() => t.of('turn_complete').length === 2, 'orphan turn completes');
+    const starts = t.of('turn_start');
+    assert.strictEqual(starts.length, 2);
+    assert.deepStrictEqual(starts[1].cids, []);
+    assert.ok(t.of('assistant_block').some((b) => b.final && b.turnId === starts[1].turnId && b.text === '迟到的回复'));
+    assert.strictEqual(t.mgr.stateOf(sid), 'IDLE');
+    // 之后的消息照常
+    const next = await t.turn(sid, '再来');
+    assert.strictEqual(next.outcome, 'completed');
+  });
+
   await test('HI-01 历史里不显示 SDK 插入的"用户"消息（后台任务通知等，origin.kind ≠ human）；工具结果照常（2026-12-12）', async () => {
     const t = setup();
     const sid = await t.create();
@@ -820,7 +846,7 @@ async function run() {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  await test('网关模型但网关不可用：本条消息被拒并告知原因，会话不崩溃', async () => {
+  await test('SM-60 网关模型但网关不可用：本条消息被拒并告知原因，会话不崩溃', async () => {
     const { ProviderRegistry } = require('../v2/providers');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prov-'));
     const f = path.join(dir, 'providers.json');

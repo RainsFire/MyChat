@@ -257,6 +257,14 @@ function createFakeSdk(cfg = {}) {
             turnCost += step.cost;
           } else if (step.crash !== undefined) {
             throw new Error(step.crash || 'Claude Code process exited unexpectedly');
+          } else if (step.foreignResult) {
+            // 模拟 SDK 先处理了别的输入（如恢复时遗留的后台任务通知）：发出属于另一条消息的 result
+            flushAssistant();
+            emit({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: cumulative, num_turns: 0, duration_ms: 1, usage: { input_tokens: 0, output_tokens: 0 }, user_message_uuids: [step.foreignResult === true ? uuid() : step.foreignResult] });
+          } else if (step.bareResult) {
+            // 旧版 SDK：result 不带 user_message_uuids，提前结束了本轮，之后正文才到
+            flushAssistant();
+            emit({ type: 'result', subtype: 'success', is_error: false, total_cost_usd: cumulative, num_turns: 0, duration_ms: 1, usage: { input_tokens: 0, output_tokens: 0 } });
           } else if (step.zeroResult) {
             flushAssistant();
             emit({ type: 'result', subtype: 'error_during_execution', is_error: true, total_cost_usd: 0, num_turns: 0, duration_ms: 0, usage: { input_tokens: 0, output_tokens: 0 }, user_message_uuids: turnUuids });

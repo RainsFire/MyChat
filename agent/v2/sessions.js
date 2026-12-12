@@ -860,10 +860,16 @@ class SessionManager {
       const row = this.q.get.get(r.sid);
       if (row.sdk_session_id !== m.session_id) this.setCol.sdk_session_id.run(m.session_id, r.sid);
     }
-    const t = r.turn;
+    let t = r.turn;
     if (!t) {
-      if (m.type === 'result') this.log.warn?.('[SESSION] 没有进行中的一轮时收到 result，忽略'); // SM-32
-      return;
+      // 兜底（2026-12-12）：空闲时 SDK 又开始输出（例如恢复会话时它先处理了上次遗留的后台任务通知，
+      // 提前发出 result 把我们这一轮结束了，真正的回复随后才到）。开一个没有 cid 的一轮，照常推送，不丢内容
+      if (r.state === S.IDLE && (m.type === 'stream_event' || m.type === 'assistant')) {
+        t = this._orphanTurn(r);
+      } else {
+        if (m.type === 'result') this.log.warn?.('[SESSION] 没有进行中的一轮时收到 result，忽略'); // SM-32
+        return;
+      }
     }
     switch (m.type) {
       case 'stream_event':
@@ -915,7 +921,25 @@ class SessionManager {
     }
   }
 
+  /** 没有对应用户消息的一轮（见 _onSdkMessage 的兜底） */
+  _orphanTurn(r) {
+    const turnId = crypto.randomUUID();
+    r.turn = { turnId, cids: [], orphan: true, state: T.SUBMITTED, blockNo: 0, blockMap: new Map(), blockText: new Map(), open: new Set() };
+    this.setCol.running_turn.run(JSON.stringify({ turnId, cids: [] }), r.sid);
+    this.log.warn?.(`[SESSION ${r.sid.slice(0, 8)}] 空闲时收到 SDK 输出，按新的一轮推送`);
+    this.channel.emit({ type: 'turn_start', sid: r.sid, turnId, cids: [] });
+    this._to(r, S.RUNNING);
+    return r.turn;
+  }
+
   _onResult(r, t, m) {
+    // 不是本轮消息的 result（2026-12-12）：SDK 先处理了别的输入（如恢复时遗留的后台任务通知）。
+    // result 带 user_message_uuids（我们送入的 uuid 就是 cid）且不含本轮任何 cid → 忽略，不结束本轮
+    const ids = Array.isArray(m.user_message_uuids) ? m.user_message_uuids : (typeof m.user_message_uuid === 'string' ? [m.user_message_uuid] : null);
+    if (!t.orphan && ids && ids.length > 0 && !ids.some((id) => t.cids.includes(id))) {
+      this.log.warn?.(`[SESSION ${r.sid.slice(0, 8)}] 收到不属于本轮的 result（${ids.join(',').slice(0, 80)}），忽略`);
+      return;
+    }
     let outcome;
     if (m.subtype === 'success') outcome = 'completed';
     else if (m.subtype === 'error_during_execution' && t.state === T.INTERRUPTING) outcome = 'interrupted';
