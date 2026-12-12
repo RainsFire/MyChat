@@ -396,7 +396,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
   - 和第三方接口无关：MCP 服务跑在 Mac 上，由 Claude Code 在本地连接；接口只转发普通的工具调用。中转站"不支持 MCP"指的是 Anthropic 接口的服务端 MCP 连接器，与此无关（真实探测已验证 glm-5.3 能调用本地 MCP 工具）。
 - **浏览器**：Playwright MCP（`@playwright/mcp`，锁定版本），安装与配置由 `agent/scripts/setup-browser-mcp.sh [prod|sit]` 完成：
   - 程序和浏览器装在 **`~/.mychat-tools`**，不能放进数据目录：Agent 启动时会把数据目录下所有文件改成 0600（3.13），Chromium 会失去执行权限（`spawn EACCES`，DV-13）；而且数据目录是受保护路径，模型读不到浏览器保存的页面快照。
-  - 参数：`--headless`；`--image-responses omit`（glm 等不支持图片的模型收到截图会出错，只给可访问性树文字）；`--proxy-server`（Chromium 不读 `http_proxy`）；每个环境独立的 `--user-data-dir`（与本人的浏览器隔离，登录状态保留）和 `--output-dir`。
+  - 参数：`--headless`；`--image-responses omit`（glm 等不支持图片的模型收到截图会出错，只给可访问性树文字）；`--proxy-server`（Chromium 不读 `http_proxy`）；`--proxy-bypass`：本机地址和常用国内站点（`.cn`、`.baidu.com`、`.qq.com` 等）直连（2026-12-12：经代理每个请求慢 10–20 倍，实测百度 3.5s → 0.16s；可用 `BYPASS=` 覆盖）；每个环境独立的 `--user-data-dir`（与本人的浏览器隔离，登录状态保留）和 `--output-dir`。
   - 文件访问：Playwright MCP 默认只允许访问工作目录（roots）内的文件。
   - MCP 服务进程**不在** Bash 沙盒里（沙盒只作用于 Bash 工具）。
 - **使用**：MCP 工具是延迟加载的，模型先用 ToolSearch 取得 `mcp__browser__*` 的定义再调用。有现成接口的任务（如天气）模型会优先用 `curl`；要求用浏览器时要在指令里写明。

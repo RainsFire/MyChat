@@ -11,6 +11,10 @@ ENV=${1:-prod}
 T=$HOME/.mychat-tools
 DATA=$([ "$ENV" = prod ] && echo $HOME/.mychat || echo $HOME/.mychat/$ENV)
 PROXY=${PROXY:-http://127.0.0.1:10808}
+# 国内站点直连：走代理会绕境外一圈，页面加载从 1s 变成 40s+
+# 用 ".cn" 这种前缀点写法：Playwright 的 Node 侧匹配会自动补前导点，
+# 它同时会把 ".cn" 映射成 Chromium 认的 "*.cn"，两边都生效，不必重复写。
+BYPASS=${BYPASS:-"localhost,127.0.0.1,.cn,.baidu.com,.qq.com,.taobao.com,.jd.com,.163.com,.sina.com.cn,.weibo.com,.bilibili.com,.zhihu.com,.douyin.com,.aliyun.com"}
 VERSION=0.0.87
 mkdir -p $T/mcp $T/profile-$ENV $T/output-$ENV && chmod 700 $T
 [ -f $T/mcp/package.json ] || echo '{"private":true}' > $T/mcp/package.json
@@ -21,12 +25,12 @@ if [ ! -x "$CHROME" ]; then
   SRC=$(ls -d $HOME/Library/Caches/ms-playwright/chromium-*/chrome-mac-arm64 | sort -V | tail -1)
   mkdir -p $T/browser && ditto "$SRC" $T/browser/chrome-mac-arm64
 fi
-python3 - "$DATA/mcp.json" "$(command -v node)" "$T" "$ENV" "$CHROME" "$PROXY" <<'PY'
+python3 - "$DATA/mcp.json" "$(command -v node)" "$T" "$ENV" "$CHROME" "$PROXY" "$BYPASS" <<'PY'
 import json, os, sys
-out, node, t, env, chrome, proxy = sys.argv[1:]
+out, node, t, env, chrome, proxy, bypass = sys.argv[1:]
 cfg = {"mcpServers": {"browser": {"type": "stdio", "command": node, "args": [
     f"{t}/mcp/node_modules/@playwright/mcp/cli.js", "--headless", "--executable-path", chrome,
-    "--image-responses", "omit", "--proxy-server", proxy, "--proxy-bypass", "localhost,127.0.0.1",
+    "--image-responses", "omit", "--proxy-server", proxy, "--proxy-bypass", bypass,
     "--user-data-dir", f"{t}/profile-{env}", "--output-dir", f"{t}/output-{env}"]}}}
 open(out, "w").write(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n"); os.chmod(out, 0o600)
 print("已写入", out)
