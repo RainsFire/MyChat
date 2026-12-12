@@ -737,13 +737,14 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
     var follow by remember { mutableStateOf(true) }
     val dragging by list.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(dragging, atBottom) { if (dragging) follow = atBottom else if (atBottom) follow = true }
+    // 注意滚到「最后一项的底部」：scrollToItem(n - 1) 只对齐最后一项的顶部，长回复比屏幕高时会停在中间（2026-12-12 修复）
     LaunchedEffect(items.size, myRequests.size) {
         val n = list.layoutInfo.totalItemsCount
-        if (n > 0) { list.animateScrollToItem(n - 1); follow = true }
+        if (n > 0) { list.animateScrollToItem(n - 1); list.scrollToItem(n - 1, BOTTOM); follow = true }
     }
     LaunchedEffect(items.lastOrNull()?.text?.length) {
         val n = list.layoutInfo.totalItemsCount
-        if (n > 0 && follow && !dragging) list.scrollToItem(n - 1)
+        if (n > 0 && follow && !dragging) list.scrollToItem(n - 1, BOTTOM)
     }
 
     Column(Modifier.fillMaxSize().background(T.bg).imePadding()) {
@@ -1423,3 +1424,6 @@ private fun SettingsScreen(vm: V2ViewModel, onBack: () -> Unit, onLogout: () -> 
         onConfirm = { confirmUnpair = false; vm.unpair() }, onDismiss = { confirmUnpair = false },
     )
 }
+
+/** 足够大的偏移：LazyColumn 会把它夹到内容末尾，即滚到最后一项的底部 */
+private const val BOTTOM = Int.MAX_VALUE / 4
