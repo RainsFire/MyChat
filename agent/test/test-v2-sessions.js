@@ -611,6 +611,14 @@ async function run() {
     await t.until(() => t.of('permission_request').length === 1, 'permission_request 恢复');
   });
 
+  await test('单轮状态变化推送 status：SUBMITTED → TOOL_RUNNING → STREAMING（App 顶栏显示思考中 / 执行工具 / 正在回复）', async () => {
+    const t = setup({ sdkCfg: { scripts: { b: [{ tool: 'Read', input: { file_path: '/x' }, result: 'ok' }, { text: '完成' }] }, defaultScript: 'b' } });
+    const sid = await t.create({ mode: 'bypassPermissions' });
+    await t.turn(sid, 'go');
+    const seq = t.of('status').filter((e) => e.sid === sid && e.busy).map((e) => e.turnState).filter((s, i, a) => s !== a[i - 1]);
+    assert.deepStrictEqual(seq.filter((s) => ['SUBMITTED', 'TOOL_RUNNING', 'STREAMING'].includes(s)), ['SUBMITTED', 'TOOL_RUNNING', 'STREAMING']);
+  });
+
   console.log(results.join('\n'));
   console.log(`\n通过: ${passed}, 失败: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);

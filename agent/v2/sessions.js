@@ -720,6 +720,13 @@ class SessionManager {
     this._crashed(r, err ? err.message : 'ended');
   }
 
+  /** 单轮状态变化（思考 → 回复 / 执行工具）时推送 status，App 顶栏据此显示「正在回复」「正在执行工具」 */
+  _turnState(r, t, state) {
+    if (t.state === state) return;
+    t.state = state;
+    this._status(r);
+  }
+
   _onSdkMessage(r, m) {
     if (m.session_id) {
       const row = this.q.get.get(r.sid);
@@ -736,7 +743,7 @@ class SessionManager {
       case 'assistant':
         for (const b of m.message?.content || []) {
           if (b.type === 'tool_use') {
-            if (t.state !== T.INTERRUPTING && t.state !== T.AWAITING_USER) t.state = T.TOOL_RUNNING;
+            if (t.state !== T.INTERRUPTING && t.state !== T.AWAITING_USER) this._turnState(r, t, T.TOOL_RUNNING);
             this.channel.emit({ type: 'tool_start', sid: r.sid, turnId: t.turnId, toolUseId: b.id, name: b.name, input: truncateInput(b.input) });
           }
         }
@@ -745,7 +752,7 @@ class SessionManager {
         for (const b of Array.isArray(m.message?.content) ? m.message.content : []) {
           if (b.type === 'tool_result') {
             this.channel.emit({ type: 'tool_result', sid: r.sid, turnId: t.turnId, toolUseId: b.tool_use_id, isError: Boolean(b.is_error), summary: truncate(toolResultText(b.content), TOOL_SUMMARY_MAX) });
-            if (t.state === T.TOOL_RUNNING) t.state = T.STREAMING;
+            if (t.state === T.TOOL_RUNNING) this._turnState(r, t, T.STREAMING);
           }
         }
         return undefined;
@@ -763,7 +770,7 @@ class SessionManager {
         t.blockMap.set(ev.index, t.blockNo);
         t.blockText.set(t.blockNo, '');
         t.open.add(t.blockNo);
-        if (t.state === T.SUBMITTED || t.state === T.TOOL_RUNNING) t.state = T.STREAMING;
+        if (t.state === T.SUBMITTED || t.state === T.TOOL_RUNNING) this._turnState(r, t, T.STREAMING);
       } else {
         t.blockMap.delete(ev.index);
       }
