@@ -646,7 +646,7 @@ private val MODES = listOf(
     Triple("default", "逐个审批", "每次执行命令或修改文件前都问你"),
     Triple("acceptEdits", "自动接受编辑", "修改文件不再询问，执行命令仍要审批"),
     Triple("plan", "只做计划", "只读分析，给出方案，不动任何文件"),
-    Triple("bypassPermissions", "全部放行", "所有操作都不再询问（受保护目录仍然拒绝）"),
+    Triple("bypassPermissions", "全部放行", "不再询问；命令在沙盒里执行：受保护目录读写都被拒，只能写工作目录"),
 )
 
 fun sessionStateLabel(st: JSONObject?): Pair<String, Tone>? {
@@ -782,7 +782,9 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
     if (confirmBypass) {
         val pending = myRequests.filter { it.kind == "permission" }
         ConfirmDialog(
-            "切换到全部放行？", "之后所有工具调用都不再询问你，受保护的目录仍然拒绝。", "全部放行", danger = true,
+            "切换到全部放行？",
+            "之后所有工具调用都不再询问你。命令会在沙盒里执行：受保护目录（密钥、MyChat 数据等）读写都被拒绝，文件只能写在工作目录里。如果当前正在执行，本轮结束后会话会自动重启以启用沙盒。",
+            "全部放行", danger = true,
             onConfirm = { confirmBypass = false; vm.setMode("bypassPermissions", approvePending = pending.isNotEmpty()) },
             onDismiss = { confirmBypass = false },
             extra = if (pending.isEmpty()) null else ({
@@ -874,7 +876,9 @@ private fun Composer(
                 Spacer(Modifier.width(6.dp))
                 Box {
                     Pill(
-                        MODES.firstOrNull { it.first == mode }?.second ?: mode, warn = mode == "bypassPermissions", onClick = { modeMenu = true },
+                        // 全部放行时命令一律在沙盒里执行（Agent 强制），标出来让人放心
+                        (MODES.firstOrNull { it.first == mode }?.second ?: mode) + if (mode == "bypassPermissions") " · 沙盒" else "",
+                        warn = mode == "bypassPermissions", onClick = { modeMenu = true },
                         trailing = { Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = T.muted) },
                     )
                     DropdownMenu(modeMenu, { modeMenu = false }, Modifier.background(T.surface).widthIn(min = 240.dp)) {

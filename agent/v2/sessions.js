@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { systemProxyEnv } = require('./sysproxy');
 const { realClock } = require('./clock');
 const { ImageStore } = require('./images');
 
@@ -19,6 +20,16 @@ const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
  * SDK 不接受 bypassPermissions，会悄悄退回 default，于是每条命令都要审批（实测 0.3.331）。
  * 所以「全部放行」在 SDK 端用 default，由 ApprovalBroker 在 canUseTool 里直接批准。
  */
+/**
+ * 「全部放行」的会话强制开 Bash 沙盒（操作系统层面隔离）：受保护路径禁止读写，工作目录之外禁止写。
+ * 不开的话，模型（或被网页内容诱导的模型）可以用脚本读出 ~/.ssh 私钥等再发出去，disallowedTools 只拦得住直接的工具调用。
+ * allowUnsandboxedCommands: false —— 否则模型可以申请 dangerouslyDisableSandbox，而全部放行会自动批准。
+ * 沙盒只能在会话启动时决定，切换模式跨越这条线时要重启会话（见 setMode）。
+ */
+function needsSandbox(row) {
+  return row.mode === 'bypassPermissions' || Boolean(row.sandbox);
+}
+
 function sdkMode(mode) {
   return mode === 'bypassPermissions' ? 'default' : mode;
 }
@@ -128,6 +139,8 @@ class SessionManager {
     this.filesDir = opts.filesDir || path.join(os.homedir(), '.mychat-files');
     /** Agent 级 MCP 配置（<dataDir>/mcp.json，格式同 .mcp.json：{"mcpServers": {...}}）；每次会话启动时读取，改了不用重启 */
     this.mcpConfigFile = opts.mcpConfigFile || null;
+    /** 沙盒会话的上游代理环境变量（默认读 macOS 系统代理；测试可替换） */
+    this.proxyEnv = opts.proxyEnv || systemProxyEnv;
     this.home = opts.home || os.homedir();
     this.clock = opts.clock || realClock;
     this.log = opts.log || console;
@@ -207,6 +220,7 @@ class SessionManager {
       model: row.model,
       busy: Boolean(r.turn),
       turnState: r.turn ? r.turn.state : null,
+      sandboxed: Boolean(r.query && r.sandboxed),
       queued: this.q.queueCount.get(r.sid).n,
       pendingApprovals: this.broker.pendingCount(r.sid),
     });
@@ -355,6 +369,12 @@ class SessionManager {
     this.setCol.mode.run(msg.mode, row.sid);
     if (r.query && HOLDS_QUERY.has(r.state) && r.state !== S.CLOSING) {
       r.query.setPermissionMode(sdkMode(msg.mode)).catch((e) => this.log.warn?.(`[SESSION] setPermissionMode 失败: ${e.message}`));
+      // 沙盒开关只能在启动时定：需要变化时空闲就重启，执行中等这一轮结束（下一条消息会以新配置恢复会话）
+      if (needsSandbox(this.q.get.get(row.sid)) !== Boolean(r.sandboxed)) {
+        this.log.info?.(`[SESSION ${r.sid.slice(0, 8)}] 模式切换，沙盒需${r.sandboxed ? '关闭' : '开启'}，重启会话`);
+        if (r.state === S.IDLE) this._close(r, 'sandbox_changed').then(() => this._schedulePump(r.sid));
+        else if (!r.closeAfterTurn) r.closeAfterTurn = 'sandbox_changed';
+      }
     }
     this._status(r);
     return undefined;
@@ -631,6 +651,10 @@ class SessionManager {
     this._to(r, S.STARTING);
     const apiKey = this.getApiKey();
     const mcpServers = this._mcpServers();
+    r.sandboxed = needsSandbox(row);
+    const deny = r.sandboxed && this.pathGuard.sandboxDenyPaths ? this.pathGuard.sandboxDenyPaths() : [];
+    // 沙盒会接管网络并按环境变量转发：launchd 启动的 Agent 没有代理变量，用 macOS 系统代理补上（已有的不覆盖）
+    const proxyEnv = r.sandboxed && !process.env.https_proxy && !process.env.HTTPS_PROXY ? this.proxyEnv() : {};
     const options = {
       ...(mcpServers ? { mcpServers } : {}),
       cwd: row.cwd,
@@ -653,13 +677,22 @@ class SessionManager {
           ANTHROPIC_DEFAULT_OPUS_MODEL: this.defaultModel,
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         } : {}),
+        ...proxyEnv,
         CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       },
-      canUseTool: this.broker.canUseToolFor(r.sid, () => row.cwd, () => this.q.get.get(r.sid)?.mode === 'bypassPermissions'),
+      // 全部放行自动批准；但本次启动没开沙盒时（刚从别的模式切过来、还没重启）Bash 仍要手机确认
+      canUseTool: this.broker.canUseToolFor(r.sid, () => row.cwd, (tool) => this.q.get.get(r.sid)?.mode === 'bypassPermissions' && (tool !== 'Bash' || r.sandboxed)),
       includePartialMessages: true,
       ...(row.sdk_session_id ? { resume: row.sdk_session_id } : {}),
-      ...(row.sandbox ? { sandbox: { enabled: true } } : {}),
+      ...(r.sandboxed ? {
+        sandbox: {
+          enabled: true,
+          failIfUnavailable: true, // 沙盒起不来就报错，不能悄悄以无沙盒方式跑
+          allowUnsandboxedCommands: false,
+          filesystem: { denyRead: deny, denyWrite: deny },
+        },
+      } : {}),
     };
     if (!apiKey) delete options.env.ANTHROPIC_API_KEY;
 

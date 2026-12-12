@@ -3,6 +3,8 @@
 > 状态：**已定稿（第 3 版，评审通过）**。已经过一次自审（第 2 版）和三路独立审核（安全、一致性、可行性，第 3 版），评审记录见第十部分。
 > 分支：`v2`（从 `v1` 拉出；`v1` 继续维护线上 v1.5）
 > SDK 基准版本：`@anthropic-ai/claude-agent-sdk@0.3.331`（2026-11-23 发布，锁定精确版本）
+> **文档版本：第 4 版（2026-12-12），与 `v2` 分支代码同步；对应 App 2.1.3（versionCode 6）。** 文档与代码在同一个提交里修改，用 `git log -- docs/v2-design.md` 可以查到每一版对应的代码；修订记录见文末"第十二部分"。
+> 第 4 版的改动以"（2026-12-12）"标注；被取代的内容用删除线保留，便于对照。
 > **初次阅读？** 先看 [学习指南 `v2-guide.md`](./v2-guide.md)：它介绍理解本文档所需的前置知识（架构、密码学、可靠通信、状态机、安全、SDK、Android、测试），并解释每个设计决定背后的原因。
 
 ## 第一部分：目标与范围
@@ -15,7 +17,7 @@
 
 | # | 决策 | 结论 |
 |---|---|---|
-| D1 | Mac 端如何调用 Claude | **Claude Agent SDK**，使用 **API key** 认证，按用量计费 |
+| D1 | Mac 端如何调用 Claude | **Claude Agent SDK**，使用 **API key** 认证。（2026-12-12）也可接入**兼容 Anthropic API 的第三方接口**：Agent 配置 `baseUrl` 后通过 `ANTHROPIC_BASE_URL` 传给 SDK，所有模型档位（含后台小模型）都映射到配置的模型；当前使用 coding plan 的 `glm-5.3`（不支持图片） |
 | D2 | 发布节奏 | **分批**：v2.0 → v2.1 → v2.2，每批可独立发布 |
 | D3 | 兼容性 | App 与 Agent **一起升级**，v2 Agent 不支持 1.x APK，但要能给旧 App 回升级提示（见 3.7） |
 | D4 | 分支 | 新建 `v2` 分支开发，`v1` 保持维护 |
@@ -23,15 +25,18 @@
 | D6 | 语音输入 | **Android 系统自带语音识别**（SpeechRecognizer） |
 | D7 | 允许访问的根目录 | **整个主目录 `~/`**，敏感路径强制拒绝（见 3.8） |
 | D8 | 单日费用上限 | ~~$5，可配置~~ **已移除**（2026-12-12：改用包月的 coding plan 接口，SDK 按 Claude 价格估算的费用没有意义） |
-| D9 | 默认模型 | **`claude-opus-5-5`**，可在 App 中切换 |
-| D10 | 测试费用 | **所有自动化测试和真机联调都不调用真实 API、不产生费用**（假 SDK，见 9.1） |
+| D9 | 默认模型 | **`claude-opus-5-5`**，可在 App 中切换。（2026-12-12）配置了第三方接口时，默认且唯一可选的是配置的模型（`model_list` 只返回它） |
+| D10 | 测试费用 | **所有自动化测试都不调用真实 API**（假 SDK，见 9.1）。（2026-12-12）接入包月接口后，**允许用真实 SDK 做探测和端到端验证**（脚本不进仓库，用 SIT 环境的 key） |
 | D11 | relay 改动 | **允许最小改动**：只在转发白名单里加 4 种握手/配对消息类型，传输方式不变（见 3.7） |
 | D12 | Claude Code 设置文件 | **首次使用时确认**：项目和用户设置文件里的放行规则、hooks、MCP 服务器，首次遇到或内容变化时推到手机确认（见 3.10） |
-| D13 | Bash 沙盒 | **默认关闭**，可按会话开启；关闭时敏感目录对 Bash 只能尽力拦截（残余风险见 3.14） |
+| D13 | Bash 沙盒 | ~~默认关闭，可按会话开启~~ （2026-12-12）**"全部放行"的会话强制开启**，并把拒绝列表同时设为沙盒的禁止读、禁止写路径；其他模式默认关闭（Bash 本来就要手机审批），仍可按会话开启。实测依据见 3.8、DV-12 |
 | D14 | 切到"全部放行"时已挂起的审批 | **自动全部批准**，但切换确认框会列出将被批准的操作，并要求解锁手机（见 3.11） |
 | D15 | 费用达到上限时排队中的消息 | ~~直接拒绝~~ **随 D8 移除** |
 | D16 | 同时在线的手机 | **同一时间只允许一台**；新手机握手成功后，旧连接被踢下线（见 5.3） |
 | D17 | 身份密钥算法 | Mac 和手机统一用 **P-256 ECDSA**（Android 9 不支持 Ed25519，见 3.2） |
+| D18 | MCP 服务器（2026-12-12） | Agent 级配置 `<数据目录>/mcp.json`，所有会话共享；首个是浏览器自动化（Playwright MCP），程序装在数据目录之外（见 4.7） |
+| D19 | App 更新（2026-12-12） | **由 Mac 发布、经端到端加密通道分发**，不依赖应用商店和外部下载地址（见 4.9） |
+| D20 | Mac 本机指挥会话（2026-12-12） | 控制套接字提供新建会话、发消息、查状态命令，供 Mac 上的 Claude 指挥模型执行任务；**消息在手机上实时可见**，用户可随时插话或停止（见 4.8） |
 
 ### 1.3 不做的功能
 
@@ -60,7 +65,7 @@
                                                                               │  ├─ SettingsTrust          │
                                                                               │  ├─ PathGuard              │
                                                                               │  ├─ FileTransfer           │
-                                                                              │  ├─ CostGuard              │
+                                                                              │  ├─ UpdateServer           │
                                                                               │  ├─ ControlSocket (本地IPC) │
                                                                               │  └─ store (SQLite)         │
                                                                               └────────────────────────────┘
@@ -206,9 +211,14 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
   - Read 规则会同时拦住 Edit/Write，但拦不住 NotebookEdit，所以 Edit 规则也要保留。
   - 这些规则在 `bypassPermissions` 模式下同样生效。
   - 规则匹配是否区分大小写**待确认**（V5）；如果区分，就额外下发常见的大小写变体。
-- **对 Bash 只是尽力拦截**：SDK 能识别 `cat`、`head`、`tail`、`sed`、`tee` 和重定向，但**拦不住** `python -c "open(...)"` 这类由脚本自己打开文件的情况。
-  - 按决策 D13，沙盒默认关闭，所以这是**已知的残余风险**（见 3.14）。
-  - App 在新建会话时可以勾选"开启 Bash 沙盒"（SDK 的 `sandbox` 选项）。开启后由系统层面阻止访问拒绝列表中的路径。
+- **不开沙盒时，对 Bash 只是尽力拦截**：SDK 能识别 `cat`、`head`、`tail`、`sed`、`tee` 和重定向，但**拦不住** `python -c "open(...)"`、把路径拼在脚本里等情况，也拦不住 `chmod` 这类非读写命令（真实评测中出现过模型 `chmod` 了 `~/.mychat` 下的文件）。
+- **Bash 沙盒**（2026-12-12 起"全部放行"强制开启，见 D13）：
+  - 只设 `sandbox: { enabled: true }` **只会限制写入，不限制读取**——实测私钥、Agent 数据库、shell 历史都能被脚本读出（DV-12）。
+  - 所以 Agent 把拒绝列表（含 realpath）同时传给 `sandbox.filesystem.denyRead` 和 `denyWrite`。实测（真实 SDK + SIT Agent，cwd 为 `~/`）：直接读、大小写变体、符号链接绕道、python 读取全部被系统拒绝；普通文件照常读写。
+  - `allowUnsandboxedCommands: false`：否则模型可以给 Bash 加 `dangerouslyDisableSandbox` 申请在沙盒外执行，而"全部放行"会自动批准这个申请。
+  - `failIfUnavailable: true`：沙盒起不来就报错，不能悄悄以无沙盒方式运行。
+  - 网络：沙盒用自己的代理接管 Bash 的网络并按环境变量转发；首次访问一个域名会触发 `SandboxNetworkAccess` 权限请求（全部放行下自动批准）。Agent 由 launchd 启动、没有代理变量，所以沙盒会话启动时读取 macOS 系统代理（`scutil --proxy`）补上 `http(s)_proxy`（已有的不覆盖）。命令里写死 `-x 127.0.0.1:端口` 会被沙盒拒绝（本机端口不可直连），去掉即可。
+  - 沙盒只能在会话启动时决定，模式切换跨越"全部放行"时会话要重启（见 11.4）。
 
 **cwd 为 `~/` 时**：工作目录内的文件读取默认不经审批，所以选择 `~/` 作为工作目录时会二次确认，并在聊天页顶部常驻提示。
 
@@ -293,8 +303,10 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | relay 或网络攻击者造成 DoS | 可以丢弃消息、挤掉连接，导致无法使用，但读不到也改不了内容 |
 | 流量元数据 | relay 能看到连接时间、消息大小、`deviceId` |
 | relay 密码被截获 | 只能登录 relay，无法和 Agent 建立会话 |
-| 沙盒关闭时 Bash 读取敏感文件 | 拒绝规则对 Bash 只是尽力拦截。缓解：default 模式下，Bash 命令本来就需要手机审批；需要更强保护时按会话开启沙盒 |
-| "全部放行"模式 | Claude 可以不经审批执行任何操作（拒绝规则除外）。缓解：二次确认、常驻红色提示 |
+| 沙盒关闭时 Bash 读取敏感文件 | 拒绝规则对 Bash 只是尽力拦截。只出现在非"全部放行"的会话里，这些模式下 Bash 命令本来就要手机审批 |
+| "全部放行"模式 | 模型可以不经审批执行任何操作。缓解：二次确认、常驻提示；（2026-12-12）Bash 强制在沙盒里执行：拒绝列表读写都被系统拦截，只能写工作目录（cwd 为 `~/` 时等于主目录中拒绝列表以外的部分）；从别的模式切过来、会话还没重启时，Bash 仍要手机确认 |
+| 网页内容中的提示注入（2026-12-12） | 浏览器 MCP 会把网页文字交给模型，网页可能诱导模型执行命令。缓解：沙盒挡住读取密钥等敏感文件；工作目录内的文件仍可能被读出并发到网络——不要在含敏感数据的目录里用"全部放行"做浏览任务 |
+| 第三方接口（2026-12-12） | 对话内容（含工具输出）经过第三方服务商；无法验证其是否记录或篡改。缓解：不在会话里处理密钥；沙盒限制可读范围 |
 | CLAUDE.md 中的提示注入 | CLAUDE.md 只是给 Claude 的说明，不会直接执行命令；在 default 模式下，危险操作仍然要经过审批 |
 
 ## 第四部分：Mac Agent 设计
@@ -318,16 +330,17 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 
 | 选项 | 值 | 原因 |
 |---|---|---|
-| `permissionMode` | **显式传入**（默认 `'default'`） | 不传时可能进入 `auto` 模式 |
-| `allowDangerouslySkipPermissions` | `true` | 只有创建时设置了，会话中途才能切到 `bypassPermissions`；不设置模式本身不会放行任何东西。同时传 `canUseTool` 时，SDK 会打印一次 `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED` 警告，可以忽略 |
+| `permissionMode` | **显式传入**（默认 `'default'`）；"全部放行"传 `'default'`（2026-12-12，见 4.3） | 不传时可能进入 `auto` 模式 |
+| ~~`allowDangerouslySkipPermissions`~~ | （2026-12-12）**不再传** | SDK 端从不使用 `bypassPermissions`，见 4.3 |
 | `settingSources` | 由 SettingsTrust 决定（见 3.10） | |
 | `settings` | `{ useAutoModeDuringPlan: false }` | 否则 plan 模式下的 shell 和 WebFetch 请求会交给分类器自动处理，不会到手机 |
 | `allowedTools` | Agent 保存的"总是允许"规则 | 规则由 Agent 存在 SQLite 中，按会话 cwd 下发；**只下发带范围的条目**（如 `Bash(npm test *)`），只写工具名的条目会让该工具完全跳过审批，需要二次确认才允许 |
 | `disallowedTools` | PathGuard 生成（见 3.8） | |
 | `additionalDirectories` | `[~/.mychat-files/uploads/<sid>]` | 上传的文件可以直接读取 |
-| `env` | 见 3.9 | 去掉子进程中的凭据，关闭自动记忆 |
-| `maxBudgetUsd` | 创建 query 时设为"当日剩余额度" | 第二道费用限制（见 4.6） |
-| `sandbox` | 默认不设；会话勾选时开启 | 决策 D13 |
+| `env` | 见 3.9；配置了第三方接口时加 `ANTHROPIC_BASE_URL`、各档位模型映射和 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`；沙盒会话补上系统代理（3.8） | 去掉子进程中的凭据，关闭自动记忆 |
+| ~~`maxBudgetUsd`~~ | （2026-12-12）不再传 | 费用控制已移除（D8） |
+| `sandbox` | "全部放行"或会话勾选时：`{enabled, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: {denyRead, denyWrite}}`，两个列表都是拒绝列表的绝对路径；否则不设 | 决策 D13、3.8 |
+| `mcpServers` | `<数据目录>/mcp.json` 的 `mcpServers`；文件不存在不传，内容有误记日志后忽略 | 决策 D18、4.7；每次会话启动时读取，改了不用重启 Agent |
 | `canUseTool` | ApprovalBroker | 见 4.4 |
 | `includePartialMessages` | `true` | |
 | `cwd`、`model`、`resume` | 来自会话索引 | |
@@ -341,7 +354,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | 询问（默认） | `default` | 需要审批的调用走 `canUseTool` → 推给手机 |
 | 自动接受编辑 | `acceptEdits` | 工作目录内的文件编辑和常见文件操作自动通过，其他操作仍询问 |
 | 规划 | `plan` | 只读探索并出方案；编辑仍走审批；分类器已关闭（见 4.2） |
-| 全部放行 | `bypassPermissions` | 二次确认 + 解锁，常驻红色提示；子代理也会继承这个模式；切换时自动批准挂起的审批（见 3.11） |
+| 全部放行 | ~~`bypassPermissions`~~ （2026-12-12）`default`，**由 Agent 实现** | 二次确认 + 解锁，常驻提示（"全部放行 · 沙盒"）；切换时自动批准挂起的审批（见 3.11）。原因：开启 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`（3.9）时，SDK 会把 `bypassPermissions` **静默降级为 `default`**（真实 SDK 探测：init 消息里 `permissionMode=default`，DV-10）。所以 SDK 端保持 `default`，权限请求到 ApprovalBroker 后直接批准（提问不自动回答）；受保护路径由 `disallowedTools` 在 `canUseTool` 之前拒绝；Bash 在沙盒里执行（D13） |
 
 ### 4.4 审批（ApprovalBroker）
 
@@ -352,6 +365,8 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 - **中断或关闭会话**：`signal` 触发后，清理该会话所有挂起请求，返回 deny，推送 `request_cancelled {interrupted | session_closed}`。
 - **Agent 重启**：挂起的 promise 无法恢复。启动时把 SQLite 中残留的请求全部标记为 ORPHANED，推送 `request_cancelled {agent_restarted}`。
 - **同一轮内的并发审批**：一轮可能同时有多个挂起请求（例如并行的工具调用）。单轮执行状态机用"挂起请求计数"表示，计数大于 0 时处于 AWAITING_USER（见 11.5）。
+- **全部放行**（2026-12-12）：`permission` 类请求直接返回 allow，不写库、不推送，日志记"全部放行：自动批准 X"；`question` 类照常推送。例外：本次启动的 query 没开沙盒时（刚从其他模式切过来），`Bash` 仍推送到手机（见 11.4）。
+- **合并"总是允许"建议**（2026-12-12）：SDK 对复合命令（`a && b | c`）按子命令给出多条 suggestion，App 原先显示成多个按钮，点一个后请求就结束了、其余按钮消失。现在把所有 `addRules`/allow 建议合并成一条（规则去重），丢弃 `setMode`、`addDirectories`；点一次保存全部规则。
 
 ### 4.5 会话管理（SessionManager）
 
@@ -360,8 +375,8 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 - **并发上限**：最多 3 个活跃会话（持有 query 实例的会话）。需要启动第 4 个时，从 IDLE 状态、且没有进行中文件传输的会话里，选最久未活跃的那个关闭。如果没有可以关闭的会话，该消息直接 REJECTED，返回 `error {code: 'too_many_active'}`。
 - **空闲回收**：IDLE 超过 30 分钟就关闭 query，transcript 保留；下次发消息时用 `resume` 重新打开。
 - **输入队列持久化**：已经回复过 `received` 但还没送入 SDK 的消息，存在 SQLite 中。Agent 重启后恢复这些消息，重新排队。
-- **会话索引**：存在 SQLite 的 `sessions` 表，字段有 id、title、cwd、model、mode、sandbox、createdAt、lastActiveAt、costUsd、lastQueryTotalUsd、state、crashCount。
-- **删除会话**：任何状态都可以删除（各状态下的具体处理见 11.4）。删除时取消该会话的挂起审批和文件传输；**不删除** SDK 的 transcript 文件；上传目录保留 24 小时后清理。
+- **会话索引**：存在 SQLite 的 `sessions` 表，字段有 id、title、cwd、model、mode、sandbox、createdAt、lastActiveAt、state、crashCount、sdkSessionId（~~costUsd、lastQueryTotalUsd~~ 随 D8 移除）。
+- **删除会话**：任何状态都可以删除（各状态下的具体处理见 11.4）。删除时取消该会话的挂起审批和文件传输；**不删除** SDK 的 transcript 文件；上传目录保留 24 小时后清理。App 收到 `session_list_result` 时，本地有而 Mac 上已没有的会话（只读的 v1 历史除外）一并删除。
 - **崩溃**（v2.0 就要实现）：`query()` 抛错或底层进程退出（不管是 RUNNING 还是 IDLE 状态）都算崩溃。处理方式：
   - 会话进入 CRASHED，取消挂起审批；
   - 正在执行的那一轮以 `session_crashed` 结束；
@@ -370,27 +385,54 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 - **同一会话内串行**：Claude 执行期间收到的新消息进入队列。App 显示"排队中"，并提供"撤回"（`cancel_message`）和"中断并发送"两个操作。
   - 关于 SDK 的行为：在工具调用期间送入的消息，会在这些工具调用结束后被 Claude 读到。Agent **不会**提前把排队消息送进 SDK，而是等本轮 `result` 返回后再送，保证每条消息各自对应一轮回复。
 
-### 4.6 费用控制（CostGuard）
+### 4.6 ~~费用控制（CostGuard）~~（2026-12-12 已移除）
 
-**SDK 的费用语义**（可行性审核核实）：流式输入模式下，`result.total_cost_usd` 是**这个 query 实例到目前为止的累计费用**，不是本轮的费用；用 resume 打开的 query，第一条结果就包含会话以前的花费；崩溃时的结果可能全是 0。
+随 D8 / D15 移除：改用包月的 coding plan 接口后，SDK 按 Claude 价格估算的费用没有意义。代码中的 CostGuard、`maxBudgetUsd`、`budget_override`、`budget_updated`、`turn_complete.costUsd/dayCostUsd`、`daily_budget_exceeded`、`budget_exceeded` 均已删除；原设计见 git 历史（`f849698` 之前的版本）。
 
-**计算方法**：
-- 每个会话保存 `lastQueryTotalUsd`。新建 query 时，它的初始值是：
-  - 新会话：0；
-  - resume 的会话：**会话已记录的累计费用**（因为 resume 后的第一条结果就包含以前的花费）。
-- 每轮结束时：`本轮费用 = max(0, total_cost_usd − lastQueryTotalUsd)`，然后更新 `lastQueryTotalUsd = total_cost_usd`。
-- 如果结果全是 0（崩溃），本轮费用按 0 记录，并写警告日志。
-- 本轮费用加到会话累计和当日累计里，**按本轮结束时所在的那一天**计入（跨天执行的一轮整轮算到第二天）。
+### 4.7 MCP 服务器与浏览器自动化（2026-12-12，D18）
 
-**限额**：
-1. **轮前检查**：当日累计 ≥ 上限时，新消息直接 REJECTED（`daily_budget_exceeded`），**排队中的消息也全部 REJECTED**（决策 D15）。
-2. **SDK 硬限制**：创建 query 时设 `maxBudgetUsd = 当日剩余额度`。超出时本轮以 `error_max_budget_usd` 结束。
-   - 这个限额按 query 累计（是否包含 resume 前的部分**待确认**，V6），所以采用保守算法：传入值 = 当日剩余 + 该 query 的初始 `lastQueryTotalUsd`，如果不包含就会更严格。
-   - 跨天时，如果会话处于 IDLE，就关闭并重建 query，刷新这个限额。
-3. **临时提高上限**：`budget_override` 需要二次确认，只对当天有效。
-4. "当日"按 **Mac 的时区**计算，以 Agent 时钟为准。
+- **配置**：`<数据目录>/mcp.json`（生产 `~/.mychat/mcp.json`，SIT `~/.mychat/sit/mcp.json`），格式同 `.mcp.json`：`{"mcpServers": {...}}`。每次会话启动时读取并传给 SDK 的 `mcpServers`；文件不存在不传，不是合法 JSON 时记日志后忽略，不影响会话启动。
+  - 这是 Agent 自己的配置，放在受保护的数据目录里，模型不能通过工具改它（与 3.10 的项目 `.mcp.json` 不同，不需要手机确认）。
+  - 和第三方接口无关：MCP 服务跑在 Mac 上，由 Claude Code 在本地连接；接口只转发普通的工具调用。中转站"不支持 MCP"指的是 Anthropic 接口的服务端 MCP 连接器，与此无关（真实探测已验证 glm-5.3 能调用本地 MCP 工具）。
+- **浏览器**：Playwright MCP（`@playwright/mcp`，锁定版本），安装与配置由 `agent/scripts/setup-browser-mcp.sh [prod|sit]` 完成：
+  - 程序和浏览器装在 **`~/.mychat-tools`**，不能放进数据目录：Agent 启动时会把数据目录下所有文件改成 0600（3.13），Chromium 会失去执行权限（`spawn EACCES`，DV-13）；而且数据目录是受保护路径，模型读不到浏览器保存的页面快照。
+  - 参数：`--headless`；`--image-responses omit`（glm 等不支持图片的模型收到截图会出错，只给可访问性树文字）；`--proxy-server`（Chromium 不读 `http_proxy`）；每个环境独立的 `--user-data-dir`（与本人的浏览器隔离，登录状态保留）和 `--output-dir`。
+  - 文件访问：Playwright MCP 默认只允许访问工作目录（roots）内的文件。
+  - MCP 服务进程**不在** Bash 沙盒里（沙盒只作用于 Bash 工具）。
+- **使用**：MCP 工具是延迟加载的，模型先用 ToolSearch 取得 `mcp__browser__*` 的定义再调用。有现成接口的任务（如天气）模型会优先用 `curl`；要求用浏览器时要在指令里写明。
 
-**假 SDK 必须模拟"累计"语义**，否则 CO 系列测试测的是错误的行为。
+### 4.8 Mac 本机指挥会话（2026-12-12，D20）
+
+控制套接字（`<数据目录>/agent.sock`，0600，只有当前用户能连）新增三个命令，`agent/v2/main.js` 提供对应的命令行：
+
+| 命令行 | 控制命令 | 说明 |
+|---|---|---|
+| `session-new <cwd> [mode] [title]` | `session-new {cwd, mode, title}` | 与 `session_create` 同样的校验；推送带会话信息的 `session_created`，手机列表直接出现；打印 sid |
+| `say <sid>`（正文从 stdin 读） | `say {sid, text}` | 先推送持久事件 `user_echo {sid, cid, text, origin: 'mac'}`，再按手机消息同样的流程入队；App 把它显示成已送达的用户消息 |
+| `session-status <sid>` | `session-status {sid}` | 返回 `{state, busy, turnState, queued, pendingApprovals, mode, model, cwd, sdkSessionId}`，用于轮询"做完没有" |
+
+约定：Mac 上的 Claude 发出的消息以 `[Claude]` 开头。用途：拆分任务交给接口模型执行、做能力评测（判分脚本放在模型看不到的地方，以检查结果为准，不采信模型的自我汇报）。
+
+### 4.9 应用内更新（2026-12-12，D19）
+
+```
+Mac：main.js publish-apk <apk>          App
+  aapt2 读包名/版本 → 拒绝回退
+  复制到 <数据目录>/update/app.apk
+  写 manifest.json(sha256,size,…,0600)
+  控制命令 update-published ──► update_available（持久事件，离线时下次连上收到）
+                               ◄── update_check（连上时 / 手动）
+                               ──► update_check_result {update|null}
+                               ◄── update_chunk {sha256, offset, length} × N（最多 4 块并行）
+                               ──► update_chunk_result（临时事件，不入 outbox）
+                                    App 按序写 .part → 断点续传 → sha256 校验 → 系统安装器
+```
+
+- **完整性**：sha256 随 `update_available` / `update_check_result` 经加密通道送达，App 下载完核对整个文件；APK 签名由系统安装器校验（**必须与已安装版本同一签名**，当前为 Mac 上的 debug keystore）。
+- **分块**：Agent 每块最多 512 KB；App 用 256 KB 一块、4 块并行、每块最多重试 6 次（退避）。分块用 `Channel.emitTransient` 发送：不分配 seq、不写 outbox、只在连接在线时发，避免几十 MB 的数据进入可靠送达的重放缓冲（DV-14）。
+- **错误**：`update_not_found`（没有发布）、`update_changed`（下载中途发布了新版本）→ 下载终止，重新检查；其他错误按块重试。
+- **App 端**：只接受同包名、版本号更高的发布；新发布会丢弃旧的下载。安装前再核对包名和版本；没有"安装未知应用"权限时先跳到系统设置，授权返回后自动继续安装。后台时弹通知。
+- **体积**：正式版开启 R8 混淆压缩和资源压缩（APK 约 45 MB → 约 4 MB）；relay 链路实测约 190 KB/s。
 
 ## 第五部分：协议 v2
 
@@ -469,8 +511,10 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | `session_delete` | `cid, sid` | 2.1 | |
 | `dir_list` | `cid, path` | 2.0 | |
 | `settings_decision` | `cid, reviewId, decisions: [{path, sha256, accept}]` | 2.0 | 见 3.10 |
-| `settings_info` | `cid` | 2.0 | 查询生效的规则、当日费用和上限 |
-| `budget_override` | `cid, newLimitUsd` | 2.0 | |
+| `settings_info` | `cid` | 2.0 | 查询生效的规则和拒绝列表 |
+| ~~`budget_override`~~ | — | — | 随 D8 移除 |
+| `update_check` | `cid` | 2.1.0 | 查询 Mac 上发布的更新（4.9） |
+| `update_chunk` | `cid, sha256, offset, length` | 2.1.0 | 下载一块（≤ 512 KB） |
 | `unpair` | `cid` | 2.0 | |
 | `file_offer` | `cid, fileId, sid, name, size, mime, sha256` | 2.1 | 上传 |
 | `file_request` | `cid, fileId, sid, path` | 2.1 | 下载（App 生成 fileId） |
@@ -495,25 +539,29 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | `permission_request` | `reqId, sid, toolName, input, inputHash, suggestions[], expiresInSec` | 2.0 | |
 | `question_request` | `reqId, sid, questions[], expiresInSec` | 2.0 | |
 | `request_cancelled` | `reqId, reason` | 2.0 | `timeout \| interrupted \| already_resolved \| agent_restarted \| session_closed` |
-| `turn_complete` | `sid, turnId, cids[], outcome, costUsd, dayCostUsd` | 2.0 | `outcome` 见下 |
-| `status` | `sid, state, mode, model, busy, queued, pendingApprovals` | 2.0 | `state` 为会话状态（11.4） |
+| `turn_complete` | `sid, turnId, cids[], outcome, reason?` | 2.0 | `outcome` 见下；~~`costUsd, dayCostUsd`~~ 随 D8 移除 |
+| `status` | `sid, state, mode, model, busy, turnState, queued, pendingApprovals, sandboxed` | 2.0 | `state` 为会话状态（11.4）；`turnState` 为单轮状态（11.5），（2026-12-12）单轮状态变化时也推送，App 顶栏据此显示"思考中 / 正在回复 / 正在执行工具"；`sandboxed`：当前 query 是否在沙盒里（2026-12-12） |
 | `model_list_result` | `cid, models[], default` | 2.0 | |
 | `session_list_result` | `cid, sessions[]` | 2.0 | |
-| `session_created` | `cid, sid` | 2.0 | |
+| `session_created` | `cid, sid, session` | 2.0 | （2026-12-12）带上会话信息（同 `session_list_result` 的条目），Mac 上新建的会话手机能直接显示；Mac 本机新建时 `cid` 为 null |
+| `user_echo` | `sid, cid, text, origin` | 2.1.2 | （2026-12-12）Mac 本机发出的消息（4.8），App 补一条已送达的用户消息；同一 cid 只显示一次 |
 | `session_history` | `cid, sid, before, messages[], hasMore` | 2.0 | 图片只返回缩略图引用 |
 | `session_renamed` / `session_deleted` | `cid, sid` | 2.1 | |
 | `dir_list_result` | `cid, path, entries: [{name, isDir}]` | 2.0 | 拒绝列表中的条目不返回 |
 | `settings_review` | `reviewId, sid, files: [{path, sha256, source, allow[], ask[], deny[], hooks[], mcpServers[], plugins[], hasClaudeMd}]` | 2.0 | |
-| `settings_info_result` | `cid, effectiveAllow[], denyList[], dayCostUsd, dayLimitUsd` | 2.0 | |
-| `budget_updated` | `cid, dayLimitUsd` | 2.0 | |
+| `settings_info_result` | `cid, effectiveAllow[], denyList[], alert?` | 2.0 | `alert`：连续握手失败告警（11.2），只附带一次 |
+| ~~`budget_updated`~~ | — | — | 随 D8 移除 |
+| `update_available` | `update: {versionCode, versionName, packageName, size, sha256}` | 2.1.0 | 持久事件，`publish-apk` 后推送 |
+| `update_check_result` | `cid, update \| null` | 2.1.0 | |
+| `update_chunk_result` | `cid, sha256, offset, data(base64), eof` | 2.1.0 | **临时事件**（不分配 seq、不入 outbox，4.9） |
 | `gap` | `fromSeq, toSeq, sids[]` | 2.0 | |
 | `file_offer` | `fileId, sid, name, size, mime, sha256` | 2.1 | 响应 `file_request` |
 | `file_chunk` / `file_ack` / `file_complete` / `file_cancel` | 同上 | 2.1 | |
 | `error` | `code, message, sid?, cid?` | 2.0 | `code` 见下 |
 
-**`turn_complete.outcome` 取值**：`completed`、`interrupted`、`errored`、`budget_exceeded`（SDK 的 `error_max_budget_usd`）、`session_crashed`、`agent_restarted`、`rejected`、`cancelled`。其中 `rejected` 和 `cancelled` 的费用为 0，并且没有对应的 `turn_start`。
+**`turn_complete.outcome` 取值**：`completed`、`interrupted`、`errored`、`session_crashed`、`agent_restarted`、`rejected`、`cancelled`（~~`budget_exceeded`~~ 随 D8 移除）。其中 `rejected` 和 `cancelled` 没有对应的 `turn_start`。
 
-**`error.code` 取值**：`daily_budget_exceeded`、`too_many_active`、`path_denied`、`path_not_found`、`file_too_large`、`invalid_name`、`session_not_found`、`session_failed`、`settings_pending`、`invalid_request`、`internal`。
+**`error.code` 取值**（~~`daily_budget_exceeded`~~ 随 D8 移除）：`update_not_found`、`update_changed`（2026-12-12，4.9）、`too_many_active`、`path_denied`、`path_not_found`、`file_too_large`、`invalid_name`、`session_not_found`、`session_failed`、`settings_pending`、`invalid_request`、`internal`。
 
 ### 5.5 版本不一致
 
@@ -578,7 +626,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 - relay 密码用 Keystore 生成的 AES 密钥加密保存。
 - 身份密钥：Keystore P-256，用途为签名，不可导出。
 - 首次启动进入扫码配对页，配对完成前不能进入聊天。
-- **设置页**：Mac 指纹、解除配对、生效的规则、拒绝列表（只读）、当日费用和上限。
+- **设置页**：Mac 指纹、解除配对、生效的规则、拒绝列表（只读）、App 更新（2026-12-12；~~当日费用和上限~~ 随 D8 移除）。
 
 ### 7.3 界面
 
@@ -586,13 +634,15 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 |---|---|---|
 | 配对页 | 2.0 | 扫码；显示 App 指纹，供你在 Mac 终端上核对 |
 | 目录选择 | 2.0 | 用 `dir_list` 实现的简单列表，选择 `~/` 时二次确认 |
-| 聊天页 | 2.0 | 逐字输出；状态（排队中/思考中/执行工具/等待你确认/已停止/出错）；当前模式和模型（可切换）；当日费用；消息气泡显示发送状态 |
+| 聊天页 | 2.0 | 逐字输出；状态（排队中/思考中/正在回复/执行工具/等待你确认/已停止/出错）；当前模式和模型（可切换；全部放行显示"全部放行 · 沙盒"）；消息气泡显示发送状态。（2026-12-12）流式输出：列表更新合并为最多约 15 次/秒；停在底部时瞬时跟随、用户上翻时不拉回，新消息才用滚动动画（原先每个增量都启动动画、互相打断，表现为闪烁和跳动）；Markdown 内容没变时不重新排版 |
 | 审批弹窗 | 2.0 | 完整 input，不可见字符高亮，Claude 的说明标注"未验证"；按钮：允许 / 总是允许 / 拒绝（可附说明） |
 | 提问卡片 | 2.0 | 单选或多选 +"其他"自由输入 |
 | 设置确认页 | 2.0 | 展示 `settings_review`，逐个文件确认或拒绝；hooks 命令完整显示 |
 | 切换"全部放行"确认框 | 2.0 | 列出将被自动批准的挂起操作，需要解锁 |
 | 通知 | 2.0 | 审批和提问可以在通知栏直接操作（见 3.11） |
-| 会话列表 | 2.1 | 标题、目录、最后活跃时间、费用；新建会话 |
+| 会话列表 | 2.1 | 标题、目录、最后活跃时间；新建会话；（2026-12-12）长按 → 删除（二次确认）；顶部显示更新卡片 |
+| 应用内更新卡片 | 2.1.0 | 可以更新 / 下载中（进度、暂停）/ 校验中 / 安装 / 失败重试；会话列表顶部与设置页（4.9） |
+| 视觉风格 | 2.1.0 | （2026-12-12）参照 iOS：系统色（浅色 `#007AFF`、深色 `#0A84FF`）、0.5dp 分隔线、分组列表、居中标题栏、用户气泡蓝底白字；Markdown 用 Markwon 渲染（行内代码只用等宽字体和颜色，不加背景） |
 | 工具卡片、diff、代码高亮 | 2.2 | |
 | 语音、TTS | 2.2 | |
 
@@ -605,7 +655,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 - **relay**：转发白名单
 - **Agent**：迁移到 SDK；会话核心（单会话 + 目录选择 + 崩溃恢复 + 持久化队列）；协议 v2（seq/ack/resume/epoch、发件箱）
 - **交互**：逐字输出、审批、提问、中断、撤回、模式和模型切换（含自动批准挂起审批）、内联图片
-- **其他**：CostGuard、Room v2 迁移、给 v1 App 回升级提示
+- **其他**：~~CostGuard~~（已移除）、Room v2 迁移、给 v1 App 回升级提示
 
 **验收**：9.3 和 11.11 中所有标记为 2.0 的用例通过。
 
@@ -621,16 +671,18 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 
 **验收**：所有标记为 2.2 的用例通过。
 
+### 计划外已交付（2026-12-12）
+
+第三方接口（D1）、移除费用控制（D8）、苹果风格界面、会话删除、应用内更新与 R8（D19）、"全部放行"由 Agent 实现（4.3）、浏览器 MCP（D18）、Mac 本机指挥会话（D20）、"全部放行"强制沙盒（D13）。版本：App 2.1.0 → 2.1.3。
+
 ## 第九部分：测试
 
 ### 9.1 测试原则：零费用
 
 - **假 SDK**（`agent/test/fake-sdk.js`）：实现与 0.3.331 相同的接口，包括 `query()`、`interrupt`、`setPermissionMode`、`setModel`、`supportedModels`、`initializationResult`、`accountInfo`、`close`、`listSessions`、`getSessionMessages`、`renameSession`。剧本必须如实模拟以下真实语义：
-  - `total_cost_usd` 是**累计值**；resume 后的第一条结果包含以前的花费；
   - `system/init` 只在每轮开始时发出；
   - `event.index` 在每次 API 消息内从 0 开始；
   - interrupt 之后以 `error_during_execution` 结束；
-  - 超出预算时以 `error_max_budget_usd` 结束；
   - `canUseTool` 的 `signal` 在中断时触发；
   - `accountInfo().apiKeySource` 的值可以配置；
   - 可以注入崩溃、进程退出、全 0 结果等错误。
@@ -639,7 +691,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
   - 假 SDK 模式下，Agent 拒绝从钥匙串读取 API key；
   - 测试脚本如果检测到设置了 `ANTHROPIC_API_KEY`，直接报错退出；
   - 假 SDK 模块被加载时，如果发现真实的 SDK 也被加载了，直接抛出异常。
-- **测试计划里不包含任何真实的 API 调用。**
+- **自动化测试里不包含任何真实的 API 调用。**（2026-12-12）真实 SDK 只用于探测 SDK 行为和端到端验证（D10），脚本不进仓库；用 SIT 环境的 key，生产环境不跑探测。
 
 ### 9.2 测试分层
 
@@ -824,7 +876,11 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | SEC-16 | 假 SDK 的 `accountInfo().apiKeySource` 不是 API key | 拒绝启动会话，并写日志 | 自动 |
 | SEC-17 | Agent 启动后检查权限 | `~/.mychat*` 目录 0700、文件 0600 | 自动 |
 | SEC-18 | 用包含 `../` 的 sid 或 fileId 请求 | `invalid_request` | 自动 |
-| SEC-19 | 会话开启沙盒 | 传给假 SDK 的 `sandbox` 选项已设置 | 自动 |
+| SEC-19 | 会话开启沙盒 | 传给假 SDK 的 `sandbox` 为完整配置（`failIfUnavailable`、`allowUnsandboxedCommands: false`、`denyRead`/`denyWrite`） | 自动 |
+| SEC-22 | 全部放行的会话（2026-12-12） | 强制开沙盒，`denyRead`/`denyWrite` 等于拒绝列表；其他模式不开 | 自动 |
+| SEC-23 | 执行中切到全部放行（2026-12-12） | 本轮 Bash 仍推送审批；本轮结束后重启会话并开沙盒；空闲时切回其他模式立即重启、不再带沙盒 | 自动 |
+| SEC-24 | 沙盒会话的代理（2026-12-12） | 读取系统代理补上 `http(s)_proxy`；非沙盒会话不加；已有代理变量不覆盖 | 自动 |
+| SEC-25 | 沙盒实效（2026-12-12） | 真实 SDK + SIT Agent、cwd 为 `~/`：脚本读私钥 / 大小写变体 / 符号链接 / python 读取都被拒，写 `~/.mychat` 被拒；Google、东方财富可访问 | 真实 SDK |
 | SEC-20 | App 备份 | `adb backup` 和云备份都不包含数据库 | 真机 |
 | SEC-21 | v1 握手路径 | 只回复升级提示，发送 v1 `chat_message` 不会触发任何 SDK 调用 | 自动 |
 
@@ -842,19 +898,7 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | ST-08 | 设置文件中包含 hooks | 确认页完整显示 hook 命令 | 真机 |
 | ST-09 | 没有任何设置文件 | 不询问，直接启动 | 自动 |
 
-#### 费用控制（CO）— 2.0
-
-| 编号 | 场景 | 预期 | 方式 |
-|---|---|---|---|
-| CO-01 | 假 SDK 每轮累计 +$0.40，跑 3 轮（total 依次为 0.40/0.80/1.20） | 每轮记 $0.40，会话合计 $1.20，**不重复计算** | 自动 |
-| CO-02 | resume 后第一条结果包含以前的 $1.20 | 本轮只记新增部分 | 自动 |
-| CO-03 | 当日累计到 $5 后再发消息 | `daily_budget_exceeded`，排队中的消息也被拒绝 | 自动 |
-| CO-04 | 当日 $4.90 时开始一轮，本轮花费 $0.50 | 如果 SDK 提前以 `error_max_budget_usd` 结束，`outcome = budget_exceeded`；无论哪种情况，下一轮都被拒绝 | 自动 |
-| CO-05 | 传给假 SDK 的 `maxBudgetUsd` | 等于"当日剩余 + 初始 lastQueryTotalUsd" | 自动 |
-| CO-06 | 临时提高上限 | 二次确认后，当天可以继续 | 自动 + 真机 |
-| CO-07 | 跨天（假时钟） | 当日累计清零；IDLE 会话的 query 被重建 | 自动 |
-| CO-08 | 跨天执行的一轮 | 整轮费用计入结束时所在的那一天 | 自动 |
-| CO-09 | 崩溃，结果全为 0 | 本轮记 0，写警告日志，下次计算不会出现负数 | 自动 |
+#### ~~费用控制（CO）— 2.0~~（随 D8 移除，用例已删除）
 
 #### 会话（SS）
 
@@ -875,6 +919,11 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | SS-13 | 重命名 | `renameSession` 被调用 | 2.1 | 自动 |
 | SS-14 | 删除（各种状态下） | 行为符合 11.4 | 2.1 | 自动 |
 | SS-15 | 目录浏览 | 拒绝列表中的目录不显示 | 2.0 | 自动 + 真机 |
+| SS-16 | Mac 本机指挥（2026-12-12） | `session-new` 推送带会话信息的 `session_created`；`say` 先推 `user_echo` 再正常执行；`session-status` 反映忙闲；手机实时显示 | 2.1.2 | 自动 + 真机 |
+| SS-17 | MCP 配置（2026-12-12） | `mcp.json` 传给 SDK；改了下次启动生效；缺失或内容有误不影响启动 | 2.1.2 | 自动 |
+| SS-18 | 全部放行（2026-12-12） | SDK 以 `default` 启动；权限请求自动批准、不推送；提问仍推送；受保护路径仍由 `disallowedTools` 拒绝 | 2.1.0 | 自动 + 真实 SDK |
+| SS-19 | 复合命令的"总是允许"（2026-12-12） | 多条建议合并为一条，规则去重 | 2.1.0 | 自动 |
+| SS-20 | 单轮状态推送（2026-12-12） | SUBMITTED → TOOL_RUNNING → STREAMING 都推送 `status` | 2.1.0 | 自动 |
 
 #### 文件传输（FT）— 2.1
 
@@ -907,6 +956,18 @@ App → Mac  hello_fin  { box: Enc(k_hs_a2m, { sigA(TH3) }) }
 | NT-02 | 后台时收到审批 | 弹出可操作的通知 | 2.0 | 真机 |
 | NT-03 | 后台放 30 分钟 | 连接保持 | 2.0 | 真机 |
 | NT-04 | 两个会话分别完成 | 两条通知，各自进入对应会话 | 2.1 | 真机 |
+
+#### 应用内更新（UP）— 2.1.0（2026-12-12）
+
+| 编号 | 场景 | 预期 | 方式 |
+|---|---|---|---|
+| UP-01 | `publish-apk` | 读出包名和版本；拒绝回退；manifest 0600；推送 `update_available` | 自动 |
+| UP-02 | `update_check` / `update_chunk` | 返回发布信息；分块是临时事件、不入 outbox；越界和 sha 不符报错 | 自动 |
+| UP-03 | App 过滤 | 不同包名、不更高的版本被忽略 | 自动 |
+| UP-04 | 多块下载、乱序到达 | 按序写入，sha 校验通过 → 可以安装 | 自动 |
+| UP-05 | 临时失败 / 数据损坏 / 中途退出 | 重试成功；损坏时校验失败；从已下载的块续传 | 自动 |
+| UP-06 | 下载中发布了新版本 | `update_changed` 终止；新发布丢弃旧下载 | 自动 |
+| UP-07 | 端到端 | 模拟器与真机：下载、授权"安装未知应用"、升级，数据与配对保留 | 真机 |
 
 #### 界面与体验（UI）— 2.2
 
@@ -987,7 +1048,7 @@ F1 握手没有身份认证、F2 主目录下的敏感文件暴露、F3 API key 
 | V3 | 你的手机是否有系统语音识别服务 | v2.2 开发前 |
 | V4 | 3 个活跃会话的峰值内存 | v2.1（32 GB，预计没有问题） |
 | V5 | `disallowedTools` 的路径规则是否区分大小写 | v2.0 初期，用假 SDK 无法验证，需要阅读 Claude Code 文档或源码说明；不调用模型 |
-| V6 | `maxBudgetUsd` 是否包含 resume 前的费用 | v2.0 初期，查阅文档或类型注释；已采用保守算法 |
+| ~~V6~~ | ~~`maxBudgetUsd` 是否包含 resume 前的费用~~ | 随 D8 关闭（2026-12-12） |
 
 ### 10.4 开发中发现的设计修正
 
@@ -1002,6 +1063,12 @@ F1 握手没有身份认证、F2 主目录下的敏感文件暴露、F3 API key 
 | DV-7 | macOS 的 `fs.watch`（FSEvents）有误报，例如监视开始后才送达的旧事件，会无故中断正在执行的一轮 | 收到事件后先比对 SHA-256，内容没变就忽略；每轮开始前也重新比对一次（ST-05） |
 | DV-8 | 协议里没有让 App 获取缩略图的消息，重装 App 后历史图片无法显示 | `session_history` 的图片块内联缩略图 base64（256px JPEG，通常几 KB 到几十 KB）；原图仍需 v2.1 的文件下载。缩略图用 macOS 自带的 `sips` 生成，不增加依赖 |
 | DV-9 | 7.1 要求在 v1 的 Room 数据库上迁移；v1 表结构与 v2 差别很大，原地迁移风险高 | v2 使用独立的 `mychat-v2.db`；v1 消息一次性导入名为"v1 历史"的只读会话，v1 数据库不改动。`session_history` 带回请求中的 `before`，App 据此区分整页替换和加载更早的一页 |
+| DV-10 | （2026-12-12）开启 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` 时，SDK 把 `bypassPermissions` 静默降级为 `default`，"全部放行"实际每条都要审批（真实 SDK 探测） | 保留 ENV_SCRUB（保护 API key），"全部放行"改由 Agent 实现（4.3） |
+| DV-11 | （2026-12-12）复合命令的多条"总是允许"建议互斥显示，点一个后其余消失 | 合并为一条（4.4） |
+| DV-12 | （2026-12-12）只开 `sandbox.enabled` 只限制写入，脚本仍能读出私钥、数据库、shell 历史（真实 SDK 探测）；`disallowedTools` 不会转成系统层面的读取限制 | 拒绝列表同时传给 `filesystem.denyRead`/`denyWrite`；禁止申请跳过沙盒（3.8） |
+| DV-13 | （2026-12-12）浏览器装在数据目录下，Agent 启动时的权限加固（文件统一 0600）去掉了 Chromium 的执行权限 | MCP 程序装到 `~/.mychat-tools`（4.7） |
+| DV-14 | （2026-12-12）APK 分块若走可靠送达，几十 MB 数据会进入 outbox 和重放 | 新增临时事件 `emitTransient`，分块丢了由 App 按块重试（4.9） |
+| DV-15 | （2026-12-12）沙盒接管网络后，launchd 启动的 Agent 没有代理变量，需要代理的网站连不上 | 沙盒会话读取 macOS 系统代理补上（3.8） |
 
 ## 第十一部分：状态机
 
@@ -1132,8 +1199,8 @@ stateDiagram-v2
     RUNNING --> RUNNING: 本轮 result，队列非空，送入下一条
     RUNNING --> CRASHED: query 抛错 / 进程退出
     IDLE --> CRASHED: 进程退出
-    IDLE --> CLOSING: 空闲 30 分钟 / 被回收 / 跨天重建 / 设置文件变化
-    RUNNING --> CLOSING: 设置文件变化（先 interrupt）
+    IDLE --> CLOSING: 空闲 30 分钟 / 被回收 / 设置文件变化 / 沙盒需要变化
+    RUNNING --> CLOSING: 设置文件变化（先 interrupt）/ 沙盒需要变化（不中断，本轮结束后）
     CLOSING --> CLOSED: query.close() 完成
     CLOSING --> SETTINGS_PENDING: 因设置文件变化而关闭
     CRASHED --> STARTING: 有新消息，且崩溃计数 < 3（使用 resume）
@@ -1162,6 +1229,7 @@ stateDiagram-v2
 - **崩溃计数**：成功完成一轮后清零。
 - **每次状态变化都推送 `status`**。
 - **CLOSED 状态下的 `set_mode` / `set_model`**：写入索引，下次启动时生效。
+- **沙盒需要变化**（2026-12-12）：沙盒只能在启动时决定。`set_mode` 使"是否需要沙盒"（全部放行或会话勾选）与当前 query 不一致时：IDLE 立即关闭，RUNNING 等本轮结束后关闭（`closeAfterTurn = 'sandbox_changed'`，不中断）；下一条消息用 resume 以新配置启动。过渡期间 Bash 不自动批准（4.4）。~~跨天重建~~ 随 D8 移除。
 
 ### 11.5 单轮执行（Agent 端）
 
@@ -1170,7 +1238,7 @@ stateDiagram-v2
 ```mermaid
 stateDiagram-v2
     [*] --> QUEUED: user_message（新的 cid），写入持久化队列
-    QUEUED --> REJECTED: 当日费用已达上限 / too_many_active / 会话 FAILED
+    QUEUED --> REJECTED: too_many_active / 会话 FAILED
     QUEUED --> CANCELLED: cancel_message / interrupt(clearQueue) / 会话被删除
     QUEUED --> SUBMITTED: 会话 IDLE，送入 SDK，发出 turn_start
     SUBMITTED --> STREAMING: 文本增量
@@ -1193,18 +1261,15 @@ stateDiagram-v2
     STREAMING --> ERRORED: result(其他错误)
     TOOL_RUNNING --> ERRORED: result(其他错误)
     AWAITING_USER --> ERRORED: result(其他错误)
-    STREAMING --> BUDGET_EXCEEDED: result(error_max_budget_usd)
-    TOOL_RUNNING --> BUDGET_EXCEEDED: result(error_max_budget_usd)
     COMPLETED --> [*]
     INTERRUPTED --> [*]
     ERRORED --> [*]
-    BUDGET_EXCEEDED --> [*]
     REJECTED --> [*]
     CANCELLED --> [*]
 ```
 
 - **任何非终态遇到会话崩溃** → 终态 ERRORED，`outcome = session_crashed`；**遇到 Agent 重启** → 终态 ERRORED，`outcome = agent_restarted`（重启后启动时补发）。
-- **所有终态都发 `turn_complete`**，`outcome` 与终态对应（见 5.4）。REJECTED 和 CANCELLED 的费用为 0，并且没有 `turn_start`。
+- **所有终态都发 `turn_complete`**，`outcome` 与终态对应（见 5.4）。REJECTED 和 CANCELLED 没有 `turn_start`。（2026-12-12）BUDGET_EXCEEDED 随 D8 移除。
 
 ### 11.6 审批请求（Agent 端）
 
@@ -1299,7 +1364,7 @@ stateDiagram-v2
     CANCELLING --> PROCESSING: turn_start（撤回晚了一步）
     DELIVERED --> CANCELLED: turn_complete(cancelled)
     DELIVERED --> REJECTED: turn_complete(rejected) / 与该 cid 对应的 error
-    PROCESSING --> DONE: turn_complete（completed / interrupted / errored / budget_exceeded / session_crashed / agent_restarted）
+    PROCESSING --> DONE: turn_complete（completed / interrupted / errored / session_crashed / agent_restarted）
     DONE --> [*]
     REJECTED --> [*]
     CANCELLED --> [*]
@@ -1419,3 +1484,19 @@ stateDiagram-v2
 | SM-57 | 语音 | 松开后 3 秒没有最终结果 | ERROR，保留已识别的部分 | 2.2 | 真机 |
 | SM-58 | 设置确认 | TRUSTED 的文件哈希变化 | REVIEW_PENDING | 2.0 | 自动 |
 | SM-59 | 设置确认 | DISTRUSTED 的文件哈希没变 | 不再询问 | 2.0 | 自动 |
+
+## 第十二部分：修订记录
+
+文档与代码在同一个提交里修改；"对应代码"指包含该版文档的提交（`git log -- docs/v2-design.md`）。
+
+**维护约定**（2026-12-12 起）：
+1. 改变行为、协议、配置或安全边界的代码提交，**同一个提交**里更新本文档（以及受影响的 `v2-migration.md` 运维步骤、`v2-guide.md`）；纯重构和测试可以不改。
+2. 新增或改变的内容标注日期；被取代的内容用删除线保留并说明原因，不直接删掉。
+3. 每次发布 App 新版本，在文首"文档版本"和本表登记版本号；版本号与 `publish-apk` 发布的 versionName / versionCode 一致。
+4. 设计修正记入 10.4（DV-n），新增测试记入第九部分对应的表。
+
+| 版本 | 日期 | App 版本 | 主要变化 |
+|---|---|---|---|
+| 第 1–3 版 | 2026-12-10 ~ 11 | 2.0.0 | 初稿、自审、三路评审定稿（第十部分） |
+| 第 3.1 版 | 2026-12-12 | 2.0.0 | 移除费用控制（D8、D15） |
+| 第 4 版 | 2026-12-12 | 2.1.3（6） | 第三方接口（D1、D9）；"全部放行"由 Agent 实现（4.3、DV-10）；"总是允许"合并（DV-11）；苹果风格界面、流式滚动优化、会话删除（7.3）；应用内更新与 R8（D19、4.9）；浏览器 MCP（D18、4.7）；Mac 本机指挥会话（D20、4.8）；"全部放行"强制沙盒与系统代理（D13、3.8、DV-12、DV-15）；残余风险补充（3.14）；清理费用相关的协议、状态机和用例 |

@@ -1,5 +1,7 @@
 # MyChat v1 → v2 迁移说明
 
+> 文档版本：与 `docs/v2-design.md` 第 4 版同步（2026-12-12，App 2.1.3）。日常运维见第 9 节。
+
 > 适用：线上正在运行 v1.5（`agent/agent.js` + 1.x App），准备换成 v2（`agent/v2/main.js` + 2.0 App）。
 > 预计停机 10～15 分钟。每一步都有验证方法，出问题可以按第 7 节回滚。
 
@@ -105,8 +107,9 @@ tail -f ~/.mychat/logs/agent.log      # 应看到"MyChat v2 Agent 启动"和 -> 
 ### 4.1 打包
 
 ```bash
-cd app && ./gradlew assembleRelease
-# 输出：app/app/build/outputs/apk/release/MyChat-2.0.0.apk
+cd app && ./gradlew assembleRelease -Pmychat.versionCode=<整数> -Pmychat.versionName=<x.y.z>
+# 输出：app/app/build/outputs/apk/release/MyChat-<versionName>.apk（R8 压缩后约 4 MB）
+# 不加 -P 时使用 build.gradle.kts 里的默认版本；之后的版本用应用内更新分发，见 9.2
 ```
 
 > **签名必须和 v1 一致，才能覆盖安装、保留聊天记录。** 目前 release 用的是 `~/.android/debug.keystore`，所以要在**打包 v1 的同一台 Mac** 上打包。换了机器或换了 keystore，系统会拒绝覆盖安装，只能卸载重装，v1 的聊天记录也会丢失。
@@ -180,3 +183,50 @@ git commit -m "chore: 移除含密码的 v1 plist"
 ```
 
 这样只是不再跟踪这两个文件，**旧密码仍然留在 git 历史里**，所以第 1 步换密码不能省。如果要连历史一起清掉，需要用 `git filter-repo` 改写历史并强制推送，所有已有的克隆都要重新拉取。
+
+## 9. 日常运维（2026-12-12）
+
+### 9.1 第三方接口
+
+```bash
+# 安装开机自启时带上这两个变量，install-service 会把它们写进 launchd 配置
+MYCHAT_API_BASE_URL=https://<接口地址> MYCHAT_MODEL=<模型名> node agent/v2/main.js install-service --force
+node agent/v2/main.js set-api-key     # 第三方接口的 key，同样存钥匙串
+```
+
+使用第三方接口时，App 的模型列表只有 `MYCHAT_MODEL` 这一个。
+
+### 9.2 发布 App 新版本（应用内更新）
+
+```bash
+cd app && ./gradlew assembleRelease -Pmychat.versionCode=<比上一版大> -Pmychat.versionName=<x.y.z>
+cd .. && node agent/v2/main.js publish-apk app/app/build/outputs/apk/release/MyChat-<x.y.z>.apk
+```
+
+手机在线时立刻出现更新卡片，离线时下次连上出现。versionCode 必须递增（拒绝回退），签名必须和已安装的一致（见 4.1）。
+
+### 9.3 浏览器自动化（MCP）
+
+```bash
+agent/scripts/setup-browser-mcp.sh prod    # SIT 用 sit；代理端口不同时：PROXY=http://127.0.0.1:<端口> agent/scripts/...
+```
+
+程序装在 `~/.mychat-tools`，配置写到数据目录的 `mcp.json`，新会话生效，不用重启 Agent。
+
+### 9.4 在 Mac 上指挥会话
+
+```bash
+SID=$(node agent/v2/main.js session-new ~/某个项目 bypassPermissions "[Claude] 任务名")
+echo "[Claude] 要做的事……" | node agent/v2/main.js say $SID
+node agent/v2/main.js session-status $SID   # busy=false 表示这一轮做完了
+```
+
+消息和执行过程在手机上实时可见。
+
+### 9.5 重启 Agent
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.mychat.agent.v2     # SIT：com.mychat.agent.v2.sit
+```
+
+重启会打断正在执行的会话：先看日志 `~/.mychat/logs/agent.log` 里会话是否已经 `RUNNING -> IDLE`。

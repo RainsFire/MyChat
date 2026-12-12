@@ -128,7 +128,7 @@ class ApprovalBroker {
     // 「全部放行」由 Agent 实现：开启 CLAUDE_CODE_SUBPROCESS_ENV_SCRUB 时 SDK 不接受 bypassPermissions（会退回 default），
     // 所以 SDK 端保持 default，权限请求到这里直接批准。受保护路径是 disallowedTools，SDK 在调用 canUseTool 之前就拒绝了。
     // 提问（AskUserQuestion）不自动回答。
-    if (kind === 'permission' && isBypass()) {
+    if (kind === 'permission' && isBypass(toolName)) {
       this.log.info?.(`[APPROVAL] 全部放行：自动批准 ${toolName}`);
       return Promise.resolve({ behavior: 'allow', updatedInput: input });
     }

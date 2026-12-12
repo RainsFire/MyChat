@@ -39,7 +39,7 @@ const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-home-
 const PROJ = path.join(HOME, 'proj');
 fs.mkdirSync(PROJ);
 
-function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), sdk, pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile } = {}) {
+function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), sdk, pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile, proxyEnv = () => ({}) } = {}) {
   const events = [];
   const logs = [];
   const log = { info() {}, warn: (m) => logs.push(m), error: (m) => logs.push(m) };
@@ -47,7 +47,7 @@ function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), 
   let mgr;
   const broker = new ApprovalBroker({ db, channel, clock, log: quiet, onPendingChange: (sid, n) => mgr && mgr.onPendingChange(sid, n) });
   sdk = sdk || createFakeSdk(sdkCfg);
-  mgr = new SessionManager({ db, channel, broker, sdk, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile });
+  mgr = new SessionManager({ db, channel, broker, sdk, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile, proxyEnv });
   const h = mgr.handlers();
   let n = 0;
   const ctx = {
@@ -181,7 +181,7 @@ async function run() {
     await t.turn(sid, 'x');
     const opt = t.lastQuery()._fake.options;
     assert.deepStrictEqual(opt.disallowedTools, ['Read(//Users/x/.ssh/**)', 'Edit(//Users/x/.ssh/**)']);
-    assert.deepStrictEqual(opt.sandbox, { enabled: true });
+    assert.deepStrictEqual(opt.sandbox, { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, filesystem: { denyRead: [], denyWrite: [] } });
     assert.deepStrictEqual(opt.allowedTools, ['Bash(npm test *)']);
   });
 
@@ -657,6 +657,75 @@ async function run() {
     const st = t.mgr.localStatus(sid);
     assert.strictEqual(st.busy, false);
     assert.strictEqual(st.mode, 'bypassPermissions');
+  });
+
+  await test('全部放行强制开 Bash 沙盒：受保护路径禁止读写、不允许申请跳过沙盒；其他模式不开', async () => {
+    const pathGuard = { disallowedTools: () => [], sandboxDenyPaths: () => ['/Users/x/.ssh', '/Users/x/.mychat'] };
+    const t = setup({ pathGuard, sdkCfg: { scripts: { a: [{ text: 'ok' }] }, defaultScript: 'a' } });
+    const sid = await t.create({ mode: 'bypassPermissions' });
+    await t.turn(sid, '1');
+    assert.deepStrictEqual(t.lastQuery()._fake.options.sandbox, {
+      enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+      filesystem: { denyRead: ['/Users/x/.ssh', '/Users/x/.mychat'], denyWrite: ['/Users/x/.ssh', '/Users/x/.mychat'] },
+    });
+    assert.strictEqual(t.last('status').sandboxed, true);
+    const sid2 = await t.create({ mode: 'acceptEdits' });
+    await t.turn(sid2, '2');
+    assert.strictEqual(t.lastQuery()._fake.options.sandbox, undefined);
+  });
+
+  await test('切换模式跨越沙盒线：空闲时立即重启；执行中切到全部放行，本轮 Bash 仍要手机确认，本轮结束后重启并开沙盒', async () => {
+    const t = setup({
+      pathGuard: { disallowedTools: () => [], sandboxDenyPaths: () => ['/p'] },
+      sdkCfg: { scripts: { s: (text) => (text === 'go' ? [{ tool: 'Write', input: { file_path: '/a', content: 'x' } }, { tool: 'Bash', input: { command: 'ls' } }, { text: 'done' }] : [{ text: 'ok' }]) }, defaultScript: 's' },
+    });
+    const sid = await t.create();
+    const cid = t.send(sid, 'go');
+    await t.until(() => t.of('permission_request').length === 1, 'Write 审批');
+    assert.strictEqual(t.lastQuery()._fake.options.sandbox, undefined);
+    const q1 = t.lastQuery();
+    t.h.set_mode({ cid: t.cid(), sid, mode: 'bypassPermissions' });
+    let req = t.last('permission_request');
+    t.h.permission_response({ cid: t.cid(), reqId: req.reqId, inputHash: req.inputHash, decision: 'allow' });
+    await t.until(() => t.of('permission_request').length === 2, '没有沙盒的 Bash 仍推送审批');
+    assert.strictEqual(t.last('permission_request').toolName, 'Bash');
+    req = t.last('permission_request');
+    t.h.permission_response({ cid: t.cid(), reqId: req.reqId, inputHash: req.inputHash, decision: 'allow' });
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'turn_complete');
+    await t.turn(sid, 'again');
+    const q2 = t.lastQuery();
+    assert.notStrictEqual(q1, q2, '本轮结束后重启了会话');
+    assert.strictEqual(q2._fake.options.sandbox.enabled, true);
+    // 空闲时切回逐个审批：立即重启，下一轮不再带沙盒
+    t.h.set_mode({ cid: t.cid(), sid, mode: 'default' });
+    await t.until(() => t.last('status').state === 'CLOSED' || t.lastQuery() !== q2, '空闲时重启');
+    await t.turn(sid, 'third');
+    assert.strictEqual(t.lastQuery()._fake.options.sandbox, undefined);
+  });
+
+  await test('沙盒会话带上系统代理（launchd 下没有代理变量）；非沙盒会话不加；已有代理变量时不覆盖', async () => {
+    const { parseScutil } = require('../v2/sysproxy');
+    const sample = '<dictionary> {\n  ExceptionsList : <array> {\n    0 : localhost\n    1 : *.local\n  }\n  HTTPEnable : 1\n  HTTPPort : 10808\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 10808\n  HTTPSProxy : 127.0.0.1\n}';
+    assert.deepStrictEqual(parseScutil(sample), { http: 'http://127.0.0.1:10808', https: 'http://127.0.0.1:10808', noProxy: 'localhost,127.0.0.1,::1,*.local' });
+    assert.strictEqual(parseScutil('<dictionary> {\n  HTTPEnable : 0\n}'), null);
+    const saved = { a: process.env.https_proxy, b: process.env.HTTPS_PROXY };
+    delete process.env.https_proxy; delete process.env.HTTPS_PROXY;
+    try {
+      const t = setup({ proxyEnv: () => ({ https_proxy: 'http://p:1' }), pathGuard: { disallowedTools: () => [], sandboxDenyPaths: () => [] } });
+      const sid = await t.create({ mode: 'bypassPermissions' });
+      await t.turn(sid, '1');
+      assert.strictEqual(t.lastQuery()._fake.options.env.https_proxy, 'http://p:1');
+      const sid2 = await t.create({});
+      await t.turn(sid2, '2');
+      assert.strictEqual(t.lastQuery()._fake.options.env.https_proxy, undefined);
+      process.env.https_proxy = 'http://mine:2';
+      const sid3 = await t.create({ mode: 'bypassPermissions' });
+      await t.turn(sid3, '3');
+      assert.strictEqual(t.lastQuery()._fake.options.env.https_proxy, 'http://mine:2');
+    } finally {
+      if (saved.a === undefined) delete process.env.https_proxy; else process.env.https_proxy = saved.a;
+      if (saved.b !== undefined) process.env.HTTPS_PROXY = saved.b;
+    }
   });
 
   console.log(results.join('\n'));

@@ -223,6 +223,18 @@ class PathGuard {
    * 下发给 SDK 的 disallowedTools：每个拒绝路径 Read + Edit 两条（Read 拦不住 NotebookEdit，所以保留 Edit）
    * 绝对路径的规则写法是 //绝对路径
    */
+  /** 拒绝路径的绝对路径（含 realpath），供 Bash 沙盒的 denyRead / denyWrite 使用：操作系统层面拦截，脚本、符号链接、大小写变体都绕不过 */
+  sandboxDenyPaths() {
+    const out = new Set();
+    for (const d of this.deny) {
+      out.add(d.abs);
+      try {
+        out.add(fs.realpathSync(d.abs));
+      } catch (e) { /* 不存在 */ }
+    }
+    return [...out];
+  }
+
   disallowedTools() {
     const rules = new Set();
     const add = (abs, isDir) => {
