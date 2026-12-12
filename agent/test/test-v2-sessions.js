@@ -119,7 +119,7 @@ async function run() {
     assert.strictEqual(opt.model, 'claude-sonnet-5-5');
     assert.strictEqual(opt.permissionMode, 'default'); // MD-08
     assert.deepStrictEqual(opt.settings, { useAutoModeDuringPlan: false }); // MD-09
-    assert.strictEqual(opt.allowDangerouslySkipPermissions, true);
+    assert.strictEqual(opt.allowDangerouslySkipPermissions, undefined, 'SDK 端从不使用 bypassPermissions（由 Agent 实现）');
     assert.strictEqual(opt.includePartialMessages, true);
     assert.deepStrictEqual(opt.settingSources, [], '未实现 SettingsTrust 前不加载任何设置文件');
     assert.deepStrictEqual(opt.additionalDirectories, [path.join(HOME, '.mychat-files', 'uploads', sid)]);
@@ -323,7 +323,7 @@ async function run() {
     t.h.set_model({ cid: t.cid(), sid, model: 'claude-opus-5-5' });
     await tick();
     const calls = t.lastQuery()._fake.calls;
-    assert.deepStrictEqual(calls.filter((c) => c.setPermissionMode).map((c) => c.setPermissionMode), ['acceptEdits', 'default', 'bypassPermissions']);
+    assert.deepStrictEqual(calls.filter((c) => c.setPermissionMode).map((c) => c.setPermissionMode), ['acceptEdits', 'default', 'default'], 'bypass 在 SDK 端是 default');
     assert.deepStrictEqual(calls.filter((c) => c.setModel).map((c) => c.setModel), ['claude-opus-5-5']);
     assert.strictEqual(t.mgr.stateOf(sid), 'RUNNING', '当前回复不中断');
     t.h.set_mode({ cid: t.cid(), sid, mode: 'yolo' });
@@ -342,7 +342,7 @@ async function run() {
     const approved = calls.find((c) => c.canUseTool === 'Bash');
     assert.strictEqual(approved.decision.behavior, 'allow');
     assert.strictEqual(approved.decision.updatedInput.command, 'one');
-    assert.ok(calls.some((c) => c.setPermissionMode === 'bypassPermissions'));
+    assert.ok(calls.some((c) => c.setPermissionMode === 'default'));
     assert.strictEqual(t.db.prepare("SELECT state FROM approvals").get().state, 'ALLOWED');
     assert.strictEqual(t.of('permission_request').length, 1, '切换后第二个工具不再需要审批');
   });
@@ -578,6 +578,37 @@ async function run() {
     assert.strictEqual(t.mgr._activeCount(), 0);
     assert.ok(!t.mgr.rt.has(sid));
     assert.strictEqual(t.of('turn_start').length, 0);
+  });
+
+  await test('全部放行由 Agent 实现：SDK 以 default 启动，权限请求自动批准、不推送到手机；提问仍推送；受保护路径仍由 disallowedTools 拒绝', async () => {
+    const t = setup({
+      sdkCfg: { scripts: { b: [{ tool: 'Bash', input: { command: 'curl -sS https://example.com' } }, { ask: [{ question: '继续？', header: 'Q', options: [{ label: '是' }, { label: '否' }], multiSelect: false }] }, { text: 'done' }] }, defaultScript: 'b' },
+      pathGuard: { disallowedTools: () => ['Read(//secret/**)'] },
+    });
+    const sid = await t.create({ mode: 'bypassPermissions' });
+    const cid = t.send(sid, 'go');
+    await t.until(() => t.of('question_request').length === 1, 'question_request');
+    const opt = t.lastQuery()._fake.options;
+    assert.strictEqual(opt.permissionMode, 'default');
+    assert.deepStrictEqual(opt.disallowedTools, ['Read(//secret/**)']);
+    assert.strictEqual(t.of('permission_request').length, 0, 'Bash 没有推送审批');
+    assert.ok(t.lastQuery()._fake.calls.some((c) => c.canUseTool === 'Bash' && c.decision.behavior === 'allow'));
+    t.h.question_response({ cid: t.cid(), reqId: t.last('question_request').reqId, answers: { '继续？': '是' } });
+    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'turn_complete');
+    assert.strictEqual(t.last('turn_complete').outcome, 'completed');
+  });
+
+  await test('执行中切到全部放行：之后的权限请求立即自动批准；切回逐个审批后恢复推送', async () => {
+    const t = setup({ sdkCfg: { scripts: { b: [{ tool: 'Bash', input: { command: 'ls' } }, { text: 'done' }] }, defaultScript: 'b' } });
+    const sid = await t.create();
+    await t.until(() => true);
+    t.h.set_mode({ cid: t.cid(), sid, mode: 'bypassPermissions' });
+    const done = await t.turn(sid, '1');
+    assert.strictEqual(done.outcome, 'completed');
+    assert.strictEqual(t.of('permission_request').length, 0);
+    t.h.set_mode({ cid: t.cid(), sid, mode: 'default' });
+    t.send(sid, '2');
+    await t.until(() => t.of('permission_request').length === 1, 'permission_request 恢复');
   });
 
   console.log(results.join('\n'));

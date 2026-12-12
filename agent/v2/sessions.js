@@ -13,6 +13,15 @@ const { realClock } = require('./clock');
 const { ImageStore } = require('./images');
 
 const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+
+/**
+ * 传给 SDK 的模式。环境里有 CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1（不让 Bash 等子进程拿到 API key）时，
+ * SDK 不接受 bypassPermissions，会悄悄退回 default，于是每条命令都要审批（实测 0.3.331）。
+ * 所以「全部放行」在 SDK 端用 default，由 ApprovalBroker 在 canUseTool 里直接批准。
+ */
+function sdkMode(mode) {
+  return mode === 'bypassPermissions' ? 'default' : mode;
+}
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const MAX_ACTIVE = 3;
 const IDLE_CLOSE_MS = 30 * 60 * 1000;
@@ -343,7 +352,7 @@ class SessionManager {
     if (msg.mode === 'bypassPermissions' && msg.approvePending === true) this.broker.approvePending(row.sid);
     this.setCol.mode.run(msg.mode, row.sid);
     if (r.query && HOLDS_QUERY.has(r.state) && r.state !== S.CLOSING) {
-      r.query.setPermissionMode(msg.mode).catch((e) => this.log.warn?.(`[SESSION] setPermissionMode 失败: ${e.message}`));
+      r.query.setPermissionMode(sdkMode(msg.mode)).catch((e) => this.log.warn?.(`[SESSION] setPermissionMode 失败: ${e.message}`));
     }
     this._status(r);
     return undefined;
@@ -566,8 +575,7 @@ class SessionManager {
     const options = {
       cwd: row.cwd,
       model: this._effectiveModel(row.model),
-      permissionMode: row.mode, // 必须显式传入（4.2）
-      allowDangerouslySkipPermissions: true,
+      permissionMode: sdkMode(row.mode), // 必须显式传入（4.2）；「全部放行」由 Agent 实现，见 sdkMode
       settingSources: gate.settingSources,
       settings: { useAutoModeDuringPlan: false },
       allowedTools: this.broker.rulesFor(row.cwd),
@@ -588,7 +596,7 @@ class SessionManager {
         CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       },
-      canUseTool: this.broker.canUseToolFor(r.sid, () => row.cwd),
+      canUseTool: this.broker.canUseToolFor(r.sid, () => row.cwd, () => this.q.get.get(r.sid)?.mode === 'bypassPermissions'),
       includePartialMessages: true,
       ...(row.sdk_session_id ? { resume: row.sdk_session_id } : {}),
       ...(row.sandbox ? { sandbox: { enabled: true } } : {}),

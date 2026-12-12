@@ -29,6 +29,24 @@ function inputHashOf(input) {
 }
 
 /** suggestion → 规则字符串，例如 Bash(npm test *)；只写工具名的条目返回工具名本身 */
+/**
+ * SDK 对复合命令（a; b; c）会给每个子命令一条建议。它们不是互斥的选项，而是同一个"总是允许"：
+ * 合并成一条（和 Claude Code 命令行一致），点一次全部保存。
+ * 只保留 addRules 类建议；setMode / addDirectories 不在审批卡片上提供（模式有专门的菜单，且需要和会话记录同步）。
+ */
+function mergeSuggestions(suggestions) {
+  const rules = [];
+  let destination;
+  for (const s of Array.isArray(suggestions) ? suggestions : []) {
+    if (!s || s.type !== 'addRules' || s.behavior !== 'allow' || !Array.isArray(s.rules)) continue;
+    destination = destination || s.destination;
+    for (const r of s.rules) {
+      if (!rules.some((x) => x.toolName === r.toolName && x.ruleContent === r.ruleContent)) rules.push(r);
+    }
+  }
+  return rules.length ? [{ type: 'addRules', rules, behavior: 'allow', destination: destination || 'session' }] : [];
+}
+
 function ruleStrings(suggestion) {
   if (!suggestion || suggestion.type !== 'addRules' || !Array.isArray(suggestion.rules)) return [];
   return suggestion.rules.map((r) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName));
@@ -99,14 +117,22 @@ class ApprovalBroker {
    * @param {string} sid
    * @param {() => string} getCwd 会话当前 cwd（保存"总是允许"规则时使用）
    */
-  canUseToolFor(sid, getCwd) {
-    return (toolName, input, opts = {}) => this._request(sid, getCwd, toolName, input, opts);
+  canUseToolFor(sid, getCwd, isBypass = () => false) {
+    return (toolName, input, opts = {}) => this._request(sid, getCwd, toolName, input, opts, isBypass);
   }
 
-  _request(sid, getCwd, toolName, input, { signal, suggestions = [] }) {
+  _request(sid, getCwd, toolName, input, { signal, suggestions: rawSuggestions = [] }, isBypass = () => false) {
     if (signal && signal.aborted) return Promise.resolve({ behavior: 'deny', message: 'interrupted', interrupt: true });
 
     const kind = toolName === QUESTION_TOOL ? 'question' : 'permission';
+    // 「全部放行」由 Agent 实现：开启 CLAUDE_CODE_SUBPROCESS_ENV_SCRUB 时 SDK 不接受 bypassPermissions（会退回 default），
+    // 所以 SDK 端保持 default，权限请求到这里直接批准。受保护路径是 disallowedTools，SDK 在调用 canUseTool 之前就拒绝了。
+    // 提问（AskUserQuestion）不自动回答。
+    if (kind === 'permission' && isBypass()) {
+      this.log.info?.(`[APPROVAL] 全部放行：自动批准 ${toolName}`);
+      return Promise.resolve({ behavior: 'allow', updatedInput: input });
+    }
+    const suggestions = mergeSuggestions(rawSuggestions);
     const reqId = crypto.randomBytes(16).toString('hex');
     const inputHash = inputHashOf(input);
     const now = this.clock.now();
@@ -262,4 +288,4 @@ class ApprovalBroker {
   }
 }
 
-module.exports = { ApprovalBroker, canonicalJson, inputHashOf, ruleStrings, TIMEOUT_MS, MAX_INPUT_BYTES };
+module.exports = { ApprovalBroker, mergeSuggestions, canonicalJson, inputHashOf, ruleStrings, TIMEOUT_MS, MAX_INPUT_BYTES };

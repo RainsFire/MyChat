@@ -282,6 +282,43 @@ async function run() {
     assert.strictEqual(t.last('error').message, 'unknown reqId');
   });
 
+  await test('复合命令的多条建议合并成一个「总是允许」：点一次全部保存；setMode / addDirectories 不提供；重复规则去重', async () => {
+    const t = setup();
+    const sugs = [
+      { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'nslookup www.swift.org' }], behavior: 'allow', destination: 'localSettings' },
+      { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'curl -sS a' }, { toolName: 'Bash', ruleContent: 'env' }], behavior: 'allow', destination: 'localSettings' },
+      { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'env' }], behavior: 'allow', destination: 'localSettings' },
+      { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+      { type: 'addDirectories', directories: ['/tmp'], destination: 'session' },
+    ];
+    const p = t.can('Bash', { command: 'nslookup www.swift.org; curl -sS a; env' }, { suggestions: sugs });
+    const req = t.last('permission_request');
+    assert.strictEqual(req.suggestions.length, 1);
+    assert.deepStrictEqual(req.suggestions[0].rules, ['Bash(nslookup www.swift.org)', 'Bash(curl -sS a)', 'Bash(env)']);
+    t.broker.respondPermission({ reqId: req.reqId, inputHash: req.inputHash, decision: 'allow_always', suggestionIndex: 0 });
+    const r = await p;
+    assert.strictEqual(r.behavior, 'allow');
+    assert.strictEqual(r.updatedPermissions[0].rules.length, 3);
+    assert.deepStrictEqual(t.broker.rulesFor('/Users/me/proj').sort(), ['Bash(curl -sS a)', 'Bash(env)', 'Bash(nslookup www.swift.org)']);
+    // 只有 setMode 时不提供「总是允许」
+    t.can('Edit', { file_path: '/x' }, { suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] });
+    assert.deepStrictEqual(t.last('permission_request').suggestions, []);
+  });
+
+  await test('全部放行（isBypass）：权限请求直接批准、不推送；提问照常推送', async () => {
+    const t = setup();
+    let bypass = true;
+    const can = t.broker.canUseToolFor('s1', () => '/p', () => bypass);
+    const r = await can('Bash', { command: 'curl x' }, {});
+    assert.deepStrictEqual(r, { behavior: 'allow', updatedInput: { command: 'curl x' } });
+    assert.strictEqual(t.events.filter((e) => e.type === 'permission_request').length, 0);
+    can('AskUserQuestion', { questions: [{ question: 'Q', options: [] }] }, {});
+    assert.strictEqual(t.events.filter((e) => e.type === 'question_request').length, 1);
+    bypass = false;
+    can('Bash', { command: 'curl y' }, {});
+    assert.strictEqual(t.events.filter((e) => e.type === 'permission_request').length, 1);
+  });
+
   console.log(results.join('\n'));
   console.log(`\n通过: ${passed}, 失败: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
