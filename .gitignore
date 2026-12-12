@@ -40,3 +40,7 @@ agent/data/
 
 # OS
 Thumbs.db
+
+# 含密码的本地 launchd 配置（v2 用 install-service 生成，不进仓库）
+agent/com.mychat.agent.plist
+agent/com.mychat.agent.sit.plist
