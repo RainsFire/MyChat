@@ -14,8 +14,8 @@ android {
         minSdk = 28
         targetSdk = 34
         // 测试应用内更新时可用 -Pmychat.versionCode=… -Pmychat.versionName=… 临时覆盖
-        versionCode = (project.findProperty("mychat.versionCode") as String?)?.toInt() ?: 9
-        versionName = (project.findProperty("mychat.versionName") as String?) ?: "2.1.6"
+        versionCode = (project.findProperty("mychat.versionCode") as String?)?.toInt() ?: 10
+        versionName = (project.findProperty("mychat.versionName") as String?) ?: "2.1.7"
 
         testInstrumentationRunner = "com.mychat.HiltTestRunner"
     }

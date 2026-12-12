@@ -764,6 +764,11 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
                     StatusDot(tone, 6.dp)
                     Spacer(Modifier.width(5.dp))
                     Text(label, style = MaterialTheme.typography.labelSmall.copy(color = T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // 权限模式放在顶栏（2.1.7）：原先在输入框底部，和模型标签挤在一行，模型名一长就把发送按钮挤出屏幕
+                    if (!readOnly) {
+                        Text(" · ", style = MaterialTheme.typography.labelSmall.copy(color = T.faint))
+                        ModeSelector(mode) { if (it == "bypassPermissions") confirmBypass = true else vm.setMode(it) }
+                    }
                 }
             },
         ) { IconButton(onSettings) { Icon(Icons.Outlined.OutlinedSettings, "设置", tint = T.accent, modifier = Modifier.size(22.dp)) } }
@@ -783,10 +788,9 @@ private fun ChatScreen(vm: V2ViewModel, onBack: () -> Unit, onSettings: () -> Un
         }
 
         if (!readOnly) Composer(
-            mode = mode, model = model, busy = busy, enabled = conn.state == ConnState.CONNECTED || conn.state == ConnState.BACKOFF || conn.state == ConnState.WAITING_DESKTOP,
+            model = model, busy = busy, enabled = conn.state == ConnState.CONNECTED || conn.state == ConnState.BACKOFF || conn.state == ConnState.WAITING_DESKTOP,
             onSend = { vm.send(it) }, onStop = { vm.interrupt(false) },
             attachments = attachments, preparing = preparing, onAttach = onAttach, onRemove = vm::removeImage,
-            onMode = { if (it == "bypassPermissions") confirmBypass = true else vm.setMode(it) },
             loadModels = { vm.models() }, onModel = { vm.setModel(it) }, modelInfo = modelInfo,
         )
     }
@@ -826,15 +830,48 @@ private fun EmptyChat(cwd: String?) {
     }
 }
 
+/** 顶栏副标题里的权限模式：文字 + 下拉箭头，点开选择（2.1.7） */
+@Composable
+private fun ModeSelector(mode: String, onMode: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val bypass = mode == "bypassPermissions"
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(6.dp)).clickable { open = true }.padding(horizontal = 2.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 全部放行时命令一律在沙盒里执行（Agent 强制），标出来让人放心
+            Text(
+                (MODES.firstOrNull { it.first == mode }?.second ?: mode) + if (bypass) " · 沙盒" else "",
+                style = MaterialTheme.typography.labelSmall.copy(color = if (bypass) T.warning else T.accent), maxLines = 1,
+            )
+            Icon(Icons.Rounded.KeyboardArrowDown, "切换权限模式", Modifier.size(14.dp), tint = if (bypass) T.warning else T.accent)
+        }
+        DropdownMenu(open, { open = false }, Modifier.background(T.surface).widthIn(min = 240.dp)) {
+            MODES.forEach { (v, label, desc) ->
+                DropdownMenuItem(
+                    text = {
+                        Column(Modifier.padding(vertical = 6.dp)) {
+                            Text(label, style = MaterialTheme.typography.titleSmall.copy(color = if (v == "bypassPermissions") T.warning else T.text))
+                            Text(desc, style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    trailingIcon = { if (v == mode) Icon(Icons.Rounded.Check, null, tint = T.accent, modifier = Modifier.size(18.dp)) },
+                    onClick = { open = false; onMode(v) },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun Composer(
-    mode: String, model: String?, busy: Boolean, enabled: Boolean,
-    onSend: (String) -> Boolean, onStop: () -> Unit, onMode: (String) -> Unit,
+    model: String?, busy: Boolean, enabled: Boolean,
+    onSend: (String) -> Boolean, onStop: () -> Unit,
     loadModels: suspend () -> List<ModelInfo>, onModel: (String) -> Unit, modelInfo: Map<String, ModelInfo>,
     attachments: List<Images.Prepared>, preparing: Int, onAttach: (camera: Boolean) -> Unit, onRemove: (Int) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
-    var modeMenu by remember { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<ModelInfo>?>(null) }
     val scope = rememberCoroutineScope()
@@ -892,30 +929,7 @@ private fun Composer(
                     }
                 }
                 Spacer(Modifier.width(6.dp))
-                Box {
-                    Pill(
-                        // 全部放行时命令一律在沙盒里执行（Agent 强制），标出来让人放心
-                        (MODES.firstOrNull { it.first == mode }?.second ?: mode) + if (mode == "bypassPermissions") " · 沙盒" else "",
-                        warn = mode == "bypassPermissions", onClick = { modeMenu = true },
-                        trailing = { Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = T.muted) },
-                    )
-                    DropdownMenu(modeMenu, { modeMenu = false }, Modifier.background(T.surface).widthIn(min = 240.dp)) {
-                        MODES.forEach { (v, label, desc) ->
-                            DropdownMenuItem(
-                                text = {
-                                    Column(Modifier.padding(vertical = 6.dp)) {
-                                        Text(label, style = MaterialTheme.typography.titleSmall.copy(color = if (v == "bypassPermissions") T.warning else T.text))
-                                        Text(desc, style = MaterialTheme.typography.bodySmall)
-                                    }
-                                },
-                                trailingIcon = { if (v == mode) Icon(Icons.Rounded.Check, null, tint = T.accent, modifier = Modifier.size(18.dp)) },
-                                onClick = { modeMenu = false; onMode(v) },
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.width(6.dp))
-                Box {
+                Box(Modifier.weight(1f)) {
                     Pill(
                         modelInfo[model]?.name ?: prettyModel(model), onClick = { scope.launch { models = loadModels() } },
                         trailing = { Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp), tint = T.muted) },
@@ -935,7 +949,7 @@ private fun Composer(
                         }
                     }
                 }
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(Gap.s))
                 val canSend = (text.isNotBlank() || attachments.isNotEmpty()) && preparing == 0 && enabled
                 val showStop = busy && text.isBlank() && attachments.isEmpty()
                 Box(

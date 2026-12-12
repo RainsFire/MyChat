@@ -142,7 +142,8 @@ fun Pill(text: String, tone: Tone? = null, modifier: Modifier = Modifier, onClic
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (tone != null) StatusDot(tone, 6.dp)
-        Text(text, style = MaterialTheme.typography.labelMedium, color = if (warn) T.warning else T.text, maxLines = 1)
+        // 空间不够时文字省略、箭头保留（外层给了 weight 时生效）
+        Text(text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelMedium, color = if (warn) T.warning else T.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         trailing?.invoke()
     }
 }

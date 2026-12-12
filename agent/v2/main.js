@@ -141,6 +141,8 @@ async function cmdPair(cfg) {
       case 'code':
         console.log('用 MyChat App 扫描下面的二维码（5 分钟内有效，只能使用一次）：\n');
         printQr(JSON.stringify(ev.qr));
+        // App 的"无法扫码？手动输入配对内容"要的就是这一段（2026-12-12 补上：原先只打印二维码，手动配对无从输入）
+        console.log(`\n无法扫码时，在 App 里点"手动输入配对内容"，粘贴下面这一整行：\n配对内容：${JSON.stringify(ev.qr)}\n`);
         console.log('等待手机扫码…');
         break;
       case 'confirm': {

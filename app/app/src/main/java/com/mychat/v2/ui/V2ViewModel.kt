@@ -86,7 +86,8 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
 
     /** 扫码或粘贴得到的文本；格式不对返回错误原因 */
     fun pair(text: String): String? = try {
-        repo.pair(PairingQr.parse(text.trim()))
+        // 允许连同「配对内容：」前缀一起粘贴：从第一个 { 开始取
+        repo.pair(PairingQr.parse(text.trim().let { t -> t.indexOf('{').let { i -> if (i > 0) t.substring(i) else t } }))
         null
     } catch (e: IllegalArgumentException) {
         e.message ?: "二维码格式不正确"
