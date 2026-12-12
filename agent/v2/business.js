@@ -5,7 +5,6 @@
 const path = require('path');
 const os = require('os');
 const { ApprovalBroker } = require('./approvals');
-const { CostGuard } = require('./cost');
 const { SessionManager } = require('./sessions');
 const { PathGuard } = require('./pathguard');
 const { SettingsTrust } = require('./settings-trust');
@@ -15,7 +14,6 @@ const { SettingsTrust } = require('./settings-trust');
  * @param {object} opts
  * @param {object} opts.sdk loadSdk() 的结果
  * @param {() => string|null} opts.getApiKey
- * @param {number} [opts.dayLimitUsd]
  * @param {string} [opts.filesDir]
  * @param {string} [opts.home]
  * @param {string[]} [opts.extraDeny] 自定义拒绝项（SEC-14）
@@ -30,10 +28,9 @@ function attachBusiness(daemon, opts) {
     db, channel, clock, log,
     onPendingChange: (sid, n) => sessions && sessions.onPendingChange(sid, n),
   });
-  const cost = new CostGuard({ db, clock, limitUsd: opts.dayLimitUsd });
   const settings = new SettingsTrust({ db, channel, home: opts.home, clock, log });
   sessions = new SessionManager({
-    db, channel, broker, cost, clock, log,
+    db, channel, broker, clock, log,
     sdk: opts.sdk,
     getApiKey: opts.getApiKey,
     baseUrl: opts.baseUrl,
@@ -54,8 +51,6 @@ function attachBusiness(daemon, opts) {
       cid: msg.cid,
       effectiveAllow: rows,
       denyList: pathGuard.denyRoots(),
-      dayCostUsd: cost.dayCost(),
-      dayLimitUsd: cost.dayLimit(),
       alert: daemon.alert, // 连续握手失败告警（11.2），只附带一次
     });
     daemon.alert = null;
@@ -73,7 +68,7 @@ function attachBusiness(daemon, opts) {
 
   broker.recoverOrphans();
   sessions.recover();
-  daemon.business = { broker, cost, sessions, pathGuard, settings };
+  daemon.business = { broker, sessions, pathGuard, settings };
   return daemon.business;
 }
 

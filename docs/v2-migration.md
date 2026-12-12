@@ -8,7 +8,7 @@
 | | v1 | v2 |
 |---|---|---|
 | Mac 端程序 | `agent/agent.js`，调用 `claude -p` | `agent/v2/main.js`，使用 Claude Agent SDK |
-| Claude 认证 | Claude CLI 的登录状态 | **只用 API key**（存在钥匙串），按用量计费，每日费用上限默认 5 美元 |
+| Claude 认证 | Claude CLI 的登录状态 | **只用 API key**（存在钥匙串）；可以用 Anthropic 官方 API，也可以用兼容的第三方接口 |
 | relay 密码 | 明文写在 plist 里 | 存在钥匙串，plist 里不含任何密码 |
 | 开机自启 label | `com.mychat.agent` | `com.mychat.agent.v2` |
 | 手机连接 | 输入账号密码就能连 | 账号密码 + **首次扫码配对**，之后每次连接都校验 Mac 身份 |
@@ -70,7 +70,7 @@ node agent/v2/main.js set-relay-password    # 输入第 1 步的新密码，回�
 node agent/v2/main.js set-api-key           # 粘贴 API key（sk-ant-...），回车后按 Ctrl-D
 ```
 
-API key 在 <https://console.anthropic.com> 创建。它从 API 账户按用量扣费，**和 Claude 订阅是分开的**。日志里只会出现末 4 位。
+API key 可以是 Anthropic 官方的（<https://console.anthropic.com> 创建，按用量计费，和 Claude 订阅分开），也可以是兼容 Anthropic API 的第三方接口的 key（这时 3.4 要设置接口地址和模型）。日志里只会出现末 4 位。
 
 ### 3.3 停掉 v1
 
@@ -88,7 +88,8 @@ MYCHAT_RELAY_URL=ws://<relay 地址>:9090 MYCHAT_USER=<relay 账号> node agent/
 
 - 生成 `~/Library/LaunchAgents/com.mychat.agent.v2.plist`（权限 0600，**不含密码**），并立即启动；
 - 以下情况会拒绝安装，并说明原因：没设置 relay 地址或账号、钥匙串里缺密码或 API key、v1 还在运行、设置了 `MYCHAT_PASS`；
-- 可选：`MYCHAT_DAY_LIMIT_USD=10` 修改每日费用上限；`MYCHAT_EXTRA_DENY=work/secret,Documents/私人` 额外禁止 Claude 访问的目录。
+- 用第三方兼容接口时，再加上 `MYCHAT_API_BASE_URL=https://接口地址 MYCHAT_MODEL=模型名`（地址必须是 https；主模型和后台小模型都会用这个模型）；
+- 可选：`MYCHAT_EXTRA_DENY=work/secret,Documents/私人` 额外禁止 Claude 访问的目录。
 
 ### 3.5 检查
 
@@ -133,14 +134,14 @@ v2 用前台服务在后台保持连接，通知栏里会有一条常驻的"已�
 | # | 操作 | 预期 |
 |---|---|---|
 | 1 | 会话列表点"新会话"，选一个项目目录 | 进入聊天页，状态"就绪" |
-| 2 | 发"你好" | 回复逐字出现；设置页的今日费用增加 |
+| 2 | 发"你好" | 回复逐字出现 |
 | 3 | 发"列出当前目录的文件" | 出现审批卡片，命令为 `ls` 之类；点"允许"后继续执行 |
 | 4 | 发一张图片并问"图里是什么" | Claude 描述图片内容 |
 | 5 | 按 Home 切到后台，再发一条需要执行命令的消息 | 通知栏出现审批通知；锁屏时点"允许"会先要求解锁 |
 | 6 | 会话列表里的"v1 历史" | 能看到 v1 的聊天记录（只读） |
 | 7 | 重启 Mac | 登录后 Agent 自动运行，手机自动重新连上 |
 
-> 第 2～4 项会调用真实的 Claude API，会产生少量费用。
+> 第 2～4 项会调用真实的模型接口。
 
 ## 6. SIT 测试环境
 

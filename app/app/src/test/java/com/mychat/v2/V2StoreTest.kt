@@ -92,12 +92,10 @@ class V2StoreTest {
         // 迟到的 SENDING（重连时）不能把状态改回去
         store.outbox.save(OutMsg("c1", "{}", OutState.SENDING))
         assertEquals("PROCESSING", stateOf("c1"))
-        commit(ev("turn_complete", "turnId" to "t1", "cids" to JSONArray(listOf("c1")), "outcome" to "interrupted", "costUsd" to 0.02, "dayCostUsd" to 0.5))
+        commit(ev("turn_complete", "turnId" to "t1", "cids" to JSONArray(listOf("c1")), "outcome" to "interrupted"))
         val item = db.dao().itemByCid("c1")!!
         assertEquals("DONE", item.sendState)
         assertEquals("interrupted", item.note)
-        assertEquals("0.5", db.dao().kv(V2Store.KV_DAY_COST))
-        assertEquals(0.02, db.dao().session(sid)!!.costUsd, 1e-9)
     }
 
     @Test
@@ -113,13 +111,13 @@ class V2StoreTest {
         assertEquals("QUEUED", stateOf("c1"))
         // 被拒绝（turn_complete rejected + error）
         store.addLocalUserMessage(sid, "c3", "b")
-        commit(ev("turn_complete", "turnId" to null, "cids" to JSONArray(listOf("c3")), "outcome" to "rejected", "reason" to "daily_budget_exceeded", "costUsd" to 0))
+        commit(ev("turn_complete", "turnId" to null, "cids" to JSONArray(listOf("c3")), "outcome" to "rejected", "reason" to "too_many_active"))
         assertEquals("REJECTED", stateOf("c3"))
-        assertEquals("daily_budget_exceeded", db.dao().itemByCid("c3")!!.note)
+        assertEquals("too_many_active", db.dao().itemByCid("c3")!!.note)
         // 撤回
         store.addLocalUserMessage(sid, "c4", "c")
         store.markCancelling("c4")
-        commit(ev("turn_complete", "turnId" to null, "cids" to JSONArray(listOf("c4")), "outcome" to "cancelled", "costUsd" to 0))
+        commit(ev("turn_complete", "turnId" to null, "cids" to JSONArray(listOf("c4")), "outcome" to "cancelled"))
         assertEquals("CANCELLED", stateOf("c4"))
     }
 
@@ -192,7 +190,7 @@ class V2StoreTest {
 
     @Test
     fun sessions_settings_errors_pairing() {
-        commit(ev("session_list_result", "cid" to "l", "sessions" to JSONArray(listOf(JSONObject().put("sid", sid).put("title", "项目").put("cwd", "/Users/x/proj").put("model", "m").put("mode", "default").put("costUsd", 1.5)))))
+        commit(ev("session_list_result", "cid" to "l", "sessions" to JSONArray(listOf(JSONObject().put("sid", sid).put("title", "项目").put("cwd", "/Users/x/proj").put("model", "m").put("mode", "default")))))
         assertEquals("/Users/x/proj", db.dao().session(sid)!!.cwd)
         commit(ev("session_list_result", "cid" to "l2", "sessions" to JSONArray(listOf(JSONObject().put("sid", sid).put("title", JSONObject.NULL).put("cwd", "/p")))))
         assertNull("JSON null 不能变成字符串 \"null\"", db.dao().session(sid)!!.title)
@@ -200,8 +198,6 @@ class V2StoreTest {
         assertEquals("pending", db.dao().review("rv1")!!.state)
         store.markReviewDecided("rv1")
         assertEquals("decided", db.dao().review("rv1")!!.state)
-        commit(ev("settings_info_result", "cid" to "s", "dayCostUsd" to 1.25, "dayLimitUsd" to 5))
-        assertEquals("5.0", db.dao().kv(V2Store.KV_DAY_LIMIT))
         commit(ev("error", "code" to "too_many_active", "message" to "同时活跃的会话已达上限"))
         assertEquals("system", items().last().kind)
         val committedTypes = mutableListOf<String>()

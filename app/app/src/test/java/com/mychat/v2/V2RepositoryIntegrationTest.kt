@@ -80,7 +80,6 @@ class V2RepositoryIntegrationTest {
         val dir = repo.listDir("~")
         assertTrue(dir.getJSONArray("entries").toString().contains("proj"))
         val info = repo.settingsInfo()
-        assertEquals("5.0", dao.kv(V2Store.KV_DAY_LIMIT))
         assertTrue(info.getJSONArray("denyList").toString().contains(".ssh"))
 
         // 新建会话 + 聊天一轮

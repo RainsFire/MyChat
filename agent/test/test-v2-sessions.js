@@ -10,7 +10,6 @@ const path = require('path');
 
 const { openDb } = require('../v2/db');
 const { ApprovalBroker } = require('../v2/approvals');
-const { CostGuard } = require('../v2/cost');
 const { SessionManager, SessionState, IDLE_CLOSE_MS } = require('../v2/sessions');
 const { FakeClock } = require('../v2/clock');
 const { createFakeSdk } = require('./fake-sdk');
@@ -40,20 +39,19 @@ const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-home-
 const PROJ = path.join(HOME, 'proj');
 fs.mkdirSync(PROJ);
 
-function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), limitUsd = 5, sdk, pathGuard, settings, maxActive, baseUrl, defaultModel } = {}) {
+function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), sdk, pathGuard, settings, maxActive, baseUrl, defaultModel } = {}) {
   const events = [];
   const logs = [];
   const log = { info() {}, warn: (m) => logs.push(m), error: (m) => logs.push(m) };
   const channel = { emit: (e) => events.push({ ...e }) };
   let mgr;
   const broker = new ApprovalBroker({ db, channel, clock, log: quiet, onPendingChange: (sid, n) => mgr && mgr.onPendingChange(sid, n) });
-  const cost = new CostGuard({ db, clock, limitUsd });
   sdk = sdk || createFakeSdk(sdkCfg);
-  mgr = new SessionManager({ db, channel, broker, sdk, cost, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel });
+  mgr = new SessionManager({ db, channel, broker, sdk, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel });
   const h = mgr.handlers();
   let n = 0;
   const ctx = {
-    db, clock, events, logs, broker, cost, sdk, mgr, h,
+    db, clock, events, logs, broker, sdk, mgr, h,
     cid: () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
     of: (type) => events.filter((e) => e.type === type),
     last: (type) => events.filter((e) => e.type === type).pop(),
@@ -262,7 +260,7 @@ async function run() {
     const c4 = t.send(sid, '4');
     t.h.cancel_message({ cid: t.cid(), sid, targetCid: c2 });
     const tc = t.last('turn_complete');
-    assert.deepStrictEqual([tc.outcome, tc.cids, tc.costUsd, tc.turnId], ['cancelled', [c2], 0, null]);
+    assert.deepStrictEqual([tc.outcome, tc.cids, tc.turnId], ['cancelled', [c2], null]);
     t.h.interrupt({ cid: t.cid(), sid, clearQueue: true });
     await t.until(() => t.of('turn_complete').filter((e) => e.outcome === 'interrupted').length === 1, 'interrupted');
     const cancelled = t.of('turn_complete').filter((e) => e.outcome === 'cancelled').flatMap((e) => e.cids);
@@ -358,111 +356,6 @@ async function run() {
     const r = t.last('model_list_result');
     assert.strictEqual(r.default, 'claude-opus-5-5');
     assert.deepStrictEqual(r.models.map((m) => m.value), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
-  });
-
-  await test('CO-01 每轮累计 +0.40 跑 3 轮：每轮记 0.40，会话合计 1.20', async () => {
-    const t = setup({ sdkCfg: { scripts: { c: [{ text: 'x' }, { cost: 0.4 }] }, defaultScript: 'c' } });
-    const sid = await t.create();
-    const costs = [];
-    for (let i = 0; i < 3; i++) costs.push((await t.turn(sid, `${i}`)).costUsd);
-    assert.deepStrictEqual(costs.map((c) => c.toFixed(2)), ['0.40', '0.40', '0.40']);
-    assert.strictEqual(t.db.prepare('SELECT cost_usd FROM sessions').get().cost_usd.toFixed(2), '1.20');
-    assert.strictEqual(t.cost.dayCost().toFixed(2), '1.20');
-    assert.strictEqual(t.last('turn_complete').dayCostUsd.toFixed(2), '1.20');
-  });
-
-  await test('CO-02 / CO-05 / SS-11 空闲 30 分钟关闭后 resume：本轮只记新增部分；maxBudgetUsd = 当日剩余 + 初始值', async () => {
-    const t = setup({ sdkCfg: { scripts: { c: [{ text: 'x' }, { cost: 0.4 }] }, defaultScript: 'c' } });
-    const sid = await t.create();
-    await t.turn(sid, '1');
-    await t.turn(sid, '2');
-    assert.strictEqual(t.lastQuery()._fake.options.maxBudgetUsd, 5);
-    t.clock.advance(IDLE_CLOSE_MS);
-    assert.strictEqual(t.mgr.stateOf(sid), 'CLOSED');
-    const done = await t.turn(sid, '3');
-    assert.strictEqual(t.sdk.queries.length, 2);
-    const opt = t.lastQuery()._fake.options;
-    assert.ok(opt.resume, '用 resume 重新打开');
-    assert.strictEqual(opt.maxBudgetUsd.toFixed(2), (5 - 0.8 + 0.8).toFixed(2));
-    assert.strictEqual(done.costUsd.toFixed(2), '0.40');
-    assert.strictEqual(t.cost.dayCost().toFixed(2), '1.20');
-  });
-
-  await test('CO-03 / D15 当日达到上限：新消息 rejected(daily_budget_exceeded)，排队中的也被拒绝', async () => {
-    const t = setup({ limitUsd: 1, sdkCfg: { scripts: { c: (x) => (x === 'big' ? [{ text: 'x' }, { gate: 'g5' }, { cost: 1.0 }] : [{ text: 'y' }]) }, defaultScript: 'c' } });
-    const sid = await t.create();
-    const c1 = t.send(sid, 'big');
-    await t.until(() => t.of('assistant_delta').length > 0, 'delta');
-    const c2 = t.send(sid, 'queued');
-    t.sdk.release('g5');
-    await t.until(() => t.of('turn_complete').length === 2, 'two outcomes');
-    const out = Object.fromEntries(t.of('turn_complete').map((e) => [e.cids[0], [e.outcome, e.reason]]));
-    assert.deepStrictEqual(out[c1], ['completed', undefined]);
-    assert.deepStrictEqual(out[c2], ['rejected', 'daily_budget_exceeded']);
-    t.send(sid, 'new');
-    assert.strictEqual(t.last('turn_complete').outcome, 'rejected');
-    assert.strictEqual(t.last('error').code, 'daily_budget_exceeded');
-  });
-
-  await test('CO-04 SDK 以 error_max_budget_usd 结束：outcome=budget_exceeded，下一轮被拒绝', async () => {
-    const t = setup({ limitUsd: 5, sdkCfg: { scripts: { c: [{ text: 'x' }, { cost: 0.5 }] }, defaultScript: 'c' } });
-    t.cost.add(4.9);
-    const sid = await t.create();
-    const done = await t.turn(sid, 'x');
-    assert.strictEqual(done.outcome, 'budget_exceeded');
-    const next = await t.turn(sid, 'y');
-    assert.strictEqual(next.outcome, 'rejected');
-  });
-
-  await test('CO-06 临时提高上限：当天可以继续', async () => {
-    const t = setup({ limitUsd: 1 });
-    t.cost.add(1);
-    const sid = await t.create();
-    assert.strictEqual((await t.turn(sid, 'x')).outcome, 'rejected');
-    t.h.budget_override({ cid: 'b1', newLimitUsd: 3 });
-    assert.strictEqual(t.last('budget_updated').dayLimitUsd, 3);
-    assert.strictEqual((await t.turn(sid, 'y')).outcome, 'completed');
-  });
-
-  await test('CO-07 / CO-08 跨天：当日累计清零，IDLE 会话的 query 被重建；跨天的一轮计入结束那天', async () => {
-    const clock = new FakeClock(new Date(2026, 11, 11, 23, 50).getTime());
-    const t = setup({ clock, sdkCfg: { scripts: { c: (x) => (x === 'slow' ? [{ text: 'a' }, { gate: 'g6' }, { cost: 0.3 }] : [{ text: 'b' }, { cost: 0.1 }]) }, defaultScript: 'c' } });
-    const sid = await t.create();
-    await t.turn(sid, 'fast');
-    assert.strictEqual(t.cost.dayCost().toFixed(2), '0.10');
-    const cid = t.send(sid, 'slow');
-    await t.until(() => t.of('turn_start').length === 2, 'slow start');
-    clock.advance(20 * 60 * 1000); // 过了午夜
-    t.sdk.release('g6');
-    await t.until(() => t.of('turn_complete').some((e) => e.cids.includes(cid)), 'slow done');
-    assert.strictEqual(t.cost.dayCost().toFixed(2), '0.30', '整轮计入第二天');
-    assert.strictEqual(t.sdk.queries.length, 1, '执行中跨天不重建');
-    await t.turn(sid, 'fast2');
-    assert.strictEqual(t.sdk.queries.length, 2, '跨天后第一次空闲时发消息：重建 query 刷新预算');
-  });
-
-  await test('CO-07 跨天后 IDLE 会话：下一条消息前重建 query，maxBudgetUsd 刷新', async () => {
-    const clock = new FakeClock(new Date(2026, 11, 11, 23, 0).getTime());
-    const t = setup({ clock, sdkCfg: { scripts: { c: [{ text: 'b' }, { cost: 1 }] }, defaultScript: 'c' } });
-    const sid = await t.create();
-    await t.turn(sid, '1');
-    assert.strictEqual(t.lastQuery()._fake.options.maxBudgetUsd, 5);
-    clock.advance(2 * 3600 * 1000 - IDLE_CLOSE_MS + 1000);
-    t.mgr.rt.get(sid).idleTimer && clock.clearTimeout(t.mgr.rt.get(sid).idleTimer); // 避免空闲回收干扰
-    await t.turn(sid, '2');
-    assert.strictEqual(t.sdk.queries.length, 2);
-    assert.strictEqual(t.lastQuery()._fake.options.maxBudgetUsd.toFixed(2), (5 + 1).toFixed(2));
-  });
-
-  await test('CO-09 崩溃结果全为 0：本轮记 0，写警告，下次不出现负数', async () => {
-    const t = setup({ sdkCfg: { scripts: { c: (x) => (x === 'z' ? [{ zeroResult: true }] : [{ text: 'a' }, { cost: 0.2 }]) }, defaultScript: 'c' } });
-    const sid = await t.create();
-    await t.turn(sid, '1');
-    const z = await t.turn(sid, 'z');
-    assert.strictEqual(z.costUsd, 0);
-    assert.ok(t.logs.some((l) => l.includes('费用为 0')));
-    const n = await t.turn(sid, '2');
-    assert.strictEqual(n.costUsd.toFixed(2), '0.20');
   });
 
   await test('SM-27 启动失败：CRASHED、崩溃计数 +1；连续失败到 3 次进入 FAILED（SS-04）', async () => {

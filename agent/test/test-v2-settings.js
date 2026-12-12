@@ -9,7 +9,6 @@ const path = require('path');
 
 const { openDb } = require('../v2/db');
 const { ApprovalBroker } = require('../v2/approvals');
-const { CostGuard } = require('../v2/cost');
 const { SessionManager } = require('../v2/sessions');
 const { SettingsTrust } = require('../v2/settings-trust');
 const { FakeClock } = require('../v2/clock');
@@ -56,10 +55,9 @@ function setup(home, { sdkCfg } = {}) {
   const channel = { emit: (e) => events.push({ ...e }) };
   let mgr;
   const broker = new ApprovalBroker({ db, channel, clock, log: quiet, onPendingChange: (s, n) => mgr && mgr.onPendingChange(s, n) });
-  const cost = new CostGuard({ db, clock });
   const settings = new SettingsTrust({ db, channel, home, clock, log: quiet });
   const sdk = createFakeSdk(sdkCfg);
-  mgr = new SessionManager({ db, channel, broker, sdk, cost, clock, log: quiet, home, filesDir: path.join(home, '.mychat-files'), settings });
+  mgr = new SessionManager({ db, channel, broker, sdk, clock, log: quiet, home, filesDir: path.join(home, '.mychat-files'), settings });
   settings.onResolved = (sid) => mgr.settingsResolved(sid);
   const h = mgr.handlers();
   let n = 0;

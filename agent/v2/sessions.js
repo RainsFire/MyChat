@@ -10,7 +10,6 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { realClock } = require('./clock');
-const { dayKey } = require('./cost');
 const { ImageStore } = require('./images');
 
 const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
@@ -96,7 +95,6 @@ class SessionManager {
    * @param {{emit(e: object): void}} opts.channel
    * @param {import('./approvals').ApprovalBroker} opts.broker
    * @param {object} opts.sdk loadSdk() 的结果
-   * @param {import('./cost').CostGuard} opts.cost
    * @param {() => string|null} [opts.getApiKey] 假 SDK 模式下返回 null
    * @param {{check(session: object): {pending: boolean, settingSources: string[]}}} [opts.settings] SettingsTrust
    * @param {{disallowedTools(): string[], checkCwd?(p: string): string}} [opts.pathGuard]
@@ -115,7 +113,6 @@ class SessionManager {
     this.channel = opts.channel;
     this.broker = opts.broker;
     this.sdk = opts.sdk;
-    this.cost = opts.cost;
     this.getApiKey = opts.getApiKey || (() => null);
     this.settings = opts.settings || { check: () => ({ pending: false, settingSources: [] }) };
     this.pathGuard = opts.pathGuard || { disallowedTools: () => [] };
@@ -142,7 +139,7 @@ class SessionManager {
       queueSids: this.db.prepare('SELECT DISTINCT sid FROM input_queue'),
     };
     this.setCol = {};
-    for (const c of ['sdk_session_id', 'title', 'model', 'mode', 'last_active_at', 'cost_usd', 'last_query_total_usd', 'crash_count', 'failed', 'running_turn']) {
+    for (const c of ['sdk_session_id', 'title', 'model', 'mode', 'last_active_at', 'crash_count', 'failed', 'running_turn']) {
       this.setCol[c] = this.q.set(c);
     }
   }
@@ -156,7 +153,7 @@ class SessionManager {
     for (const row of this.q.all.all()) {
       if (row.running_turn) {
         const t = JSON.parse(row.running_turn);
-        this.channel.emit({ type: 'turn_complete', sid: row.sid, turnId: t.turnId, cids: t.cids, outcome: 'agent_restarted', costUsd: 0, dayCostUsd: this.cost.dayCost() });
+        this.channel.emit({ type: 'turn_complete', sid: row.sid, turnId: t.turnId, cids: t.cids, outcome: 'agent_restarted' });
         this.setCol.running_turn.run(null, row.sid);
       }
     }
@@ -169,7 +166,7 @@ class SessionManager {
     let r = this.rt.get(sid);
     if (!r) {
       const row = this.q.get.get(sid);
-      r = { sid, state: row && row.failed ? S.FAILED : S.CLOSED, query: null, input: null, turn: null, idleTimer: null, closeReason: null, pumping: false, queryDay: null };
+      r = { sid, state: row && row.failed ? S.FAILED : S.CLOSED, query: null, input: null, turn: null, idleTimer: null, closeReason: null, pumping: false };
       this.rt.set(sid, r);
     }
     return r;
@@ -250,12 +247,11 @@ class SessionManager {
       session_open: (m) => this.sessionOpen(m),
       permission_response: (m) => this.broker.respondPermission(m),
       question_response: (m) => this.broker.respondQuestion(m),
-      budget_override: (m) => this.budgetOverride(m),
     };
   }
 
   _rejectTurn(sid, cids, code, message, cid) {
-    this.channel.emit({ type: 'turn_complete', sid, turnId: null, cids, outcome: 'rejected', reason: code, costUsd: 0, dayCostUsd: this.cost.dayCost() });
+    this.channel.emit({ type: 'turn_complete', sid, turnId: null, cids, outcome: 'rejected', reason: code });
     if (code) this.channel.emit({ type: 'error', code, message, cid, sid });
   }
 
@@ -289,7 +285,6 @@ class SessionManager {
     }
     const r = this._rt(row.sid);
     if (r.state === S.FAILED) return this._rejectTurn(row.sid, [msg.cid], 'session_failed', '会话已失败，请新建会话', msg.cid);
-    if (this.cost.exceeded()) return this._rejectTurn(row.sid, [msg.cid], 'daily_budget_exceeded', '已达到当日费用上限', msg.cid);
     if (content.images.length > 0) {
       try {
         // 原图同步写入（与入队同一事务），缩略图异步生成（6.1）
@@ -314,14 +309,14 @@ class SessionManager {
       return;
     }
     this.q.dequeue.run(target.cid);
-    this.channel.emit({ type: 'turn_complete', sid: row.sid, turnId: null, cids: [target.cid], outcome: 'cancelled', costUsd: 0, dayCostUsd: this.cost.dayCost() });
+    this.channel.emit({ type: 'turn_complete', sid: row.sid, turnId: null, cids: [target.cid], outcome: 'cancelled' });
     this._status(this._rt(row.sid));
   }
 
   _cancelQueued(sid, outcome, reason) {
     for (const item of this.q.queue.all(sid)) {
       this.q.dequeue.run(item.cid);
-      this.channel.emit({ type: 'turn_complete', sid, turnId: null, cids: [item.cid], outcome, reason, costUsd: 0, dayCostUsd: this.cost.dayCost() });
+      this.channel.emit({ type: 'turn_complete', sid, turnId: null, cids: [item.cid], outcome, reason });
     }
   }
 
@@ -396,7 +391,7 @@ class SessionManager {
     const r = this.rt.get(row.sid);
     return {
       sid: row.sid, title: row.title, cwd: row.cwd, model: row.model, mode: row.mode, sandbox: Boolean(row.sandbox),
-      createdAt: row.created_at, lastActiveAt: row.last_active_at, costUsd: row.cost_usd,
+      createdAt: row.created_at, lastActiveAt: row.last_active_at,
       state: r ? r.state : row.failed ? S.FAILED : S.CLOSED,
     };
   }
@@ -478,16 +473,6 @@ class SessionManager {
     return { uuid: m.uuid, role: m.type, blocks };
   }
 
-  budgetOverride(msg) {
-    try {
-      this.cost.override(msg.newLimitUsd);
-    } catch (e) {
-      return this._err('invalid_request', e.message, msg);
-    }
-    this.channel.emit({ type: 'budget_updated', cid: msg.cid, dayLimitUsd: this.cost.dayLimit() });
-    return undefined;
-  }
-
   // ------------------------------------------------------------ 送入 SDK
 
   _schedulePump(sid) {
@@ -505,13 +490,6 @@ class SessionManager {
         if (r.state === S.FAILED) {
           this._cancelQueued(sid, 'rejected', 'session_failed');
           return;
-        }
-        if (this.cost.exceeded()) {
-          this._cancelQueued(sid, 'rejected', 'daily_budget_exceeded'); // D15
-          return;
-        }
-        if (r.state === S.IDLE && r.queryDay !== dayKey(this.clock.now())) {
-          await this._close(r, 'new_day'); // 跨天重建，刷新 maxBudgetUsd（4.6）
         }
         if (r.state === S.CLOSED || r.state === S.CRASHED) {
           const ok = await this._start(r);
@@ -558,8 +536,6 @@ class SessionManager {
 
     this._to(r, S.STARTING);
     const apiKey = this.getApiKey();
-    const initialTotal = row.sdk_session_id ? row.cost_usd : 0; // 4.6：resume 后第一条结果包含以前的花费
-    this.setCol.last_query_total_usd.run(initialTotal, r.sid);
     const options = {
       cwd: row.cwd,
       model: this._effectiveModel(row.model),
@@ -585,7 +561,6 @@ class SessionManager {
         CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       },
-      maxBudgetUsd: this.cost.remaining() + initialTotal, // 保守算法（V6）
       canUseTool: this.broker.canUseToolFor(r.sid, () => row.cwd),
       includePartialMessages: true,
       ...(row.sdk_session_id ? { resume: row.sdk_session_id } : {}),
@@ -616,7 +591,6 @@ class SessionManager {
       this._crashed(r, 'start failed');
       return false;
     }
-    r.queryDay = dayKey(this.clock.now());
     r.lastActive = this.clock.now();
     r.settingsSnapshot = gate.snapshot || {};
     r.closeAfterTurn = null;
@@ -767,22 +741,11 @@ class SessionManager {
   }
 
   _onResult(r, t, m) {
-    const row = this.q.get.get(r.sid);
-    const total = Number(m.total_cost_usd) || 0;
-    let turnCost;
-    if (total === 0) {
-      turnCost = 0;
-      this.log.warn?.('[SESSION] result 的费用为 0（可能是崩溃），本轮按 0 计');
-    } else {
-      turnCost = Math.max(0, total - row.last_query_total_usd); // 4.6：累计值取差
-      this.setCol.last_query_total_usd.run(total, r.sid);
-    }
     let outcome;
     if (m.subtype === 'success') outcome = 'completed';
-    else if (m.subtype === 'error_max_budget_usd') outcome = 'budget_exceeded';
     else if (m.subtype === 'error_during_execution' && t.state === T.INTERRUPTING) outcome = 'interrupted';
     else outcome = 'errored';
-    this._endTurn(r, outcome, turnCost);
+    this._endTurn(r, outcome);
     if (outcome === 'completed') this.setCol.crash_count.run(0, r.sid); // 成功一轮后清零
     this._to(r, S.IDLE);
     if (r.closeAfterTurn) {
@@ -794,21 +757,18 @@ class SessionManager {
     this._schedulePump(r.sid);
   }
 
-  _endTurn(r, outcome, turnCost) {
+  _endTurn(r, outcome) {
     const t = r.turn;
     // 没收到 stop 的块也补发最终版本
     for (const no of t.open) {
       this.channel.emit({ type: 'assistant_block', sid: r.sid, turnId: t.turnId, blockNo: no, text: t.blockText.get(no), final: true });
     }
     this.db.transaction(() => {
-      this.cost.add(turnCost);
-      const row = this.q.get.get(r.sid);
-      this.setCol.cost_usd.run(row.cost_usd + turnCost, r.sid);
       this.setCol.running_turn.run(null, r.sid);
       this.setCol.last_active_at.run(this.clock.now(), r.sid);
     })();
     r.turn = null;
-    this.channel.emit({ type: 'turn_complete', sid: r.sid, turnId: t.turnId, cids: t.cids, outcome, costUsd: turnCost, dayCostUsd: this.cost.dayCost() });
+    this.channel.emit({ type: 'turn_complete', sid: r.sid, turnId: t.turnId, cids: t.cids, outcome });
   }
 
   // ------------------------------------------------------------ 关闭

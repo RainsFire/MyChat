@@ -44,8 +44,6 @@ class V2Store(
 ) : EventStore {
     companion object {
         const val V1_HISTORY_SID = "v1-history"
-        const val KV_DAY_COST = "dayCostUsd"
-        const val KV_DAY_LIMIT = "dayLimitUsd"
 
         /** 用户消息状态只能前进，不能被迟到的事件改回去（11.8） */
         private val RANK = mapOf(
@@ -189,7 +187,7 @@ class V2Store(
                         SessionEntity(
                             sid = s.getString("sid"), title = s.str("title"), cwd = s.str("cwd"),
                             model = s.str("model"), mode = s.str("mode"),
-                            lastActiveAt = s.optLong("lastActiveAt", old?.lastActiveAt ?: 0), costUsd = s.optDouble("costUsd", 0.0),
+                            lastActiveAt = s.optLong("lastActiveAt", old?.lastActiveAt ?: 0),
                         ),
                     )
                 }
@@ -240,7 +238,7 @@ class V2Store(
             "turn_complete" -> {
                 val outcome = e.optString("outcome")
                 val turnId = e.optString("turnId").takeIf { it.isNotEmpty() && it != "null" }
-                if (turnId != null) dao.turn(turnId)?.let { dao.putTurn(it.copy(outcome = outcome, costUsd = e.optDouble("costUsd", 0.0))) }
+                if (turnId != null) dao.turn(turnId)?.let { dao.putTurn(it.copy(outcome = outcome)) }
                 val state = when (outcome) {
                     "rejected" -> "REJECTED"
                     "cancelled" -> "CANCELLED"
@@ -252,8 +250,6 @@ class V2Store(
                     else -> outcome
                 }
                 cidsOf(e).forEach { advance(it, state, note) }
-                if (e.has("dayCostUsd")) dao.putKv(KvEntity(KV_DAY_COST, e.optDouble("dayCostUsd").toString()))
-                if (sid != null && e.optDouble("costUsd", 0.0) > 0) dao.session(sid)?.let { dao.putSession(it.copy(costUsd = it.costUsd + e.optDouble("costUsd"))) }
             }
 
             "permission_request", "question_request" -> {
@@ -277,12 +273,6 @@ class V2Store(
                 if (dao.review(id) == null) dao.putReview(SettingsReviewEntity(id, sid, e.toString(), "pending", now()))
             }
 
-            "settings_info_result" -> {
-                dao.putKv(KvEntity(KV_DAY_COST, e.optDouble("dayCostUsd", 0.0).toString()))
-                dao.putKv(KvEntity(KV_DAY_LIMIT, e.optDouble("dayLimitUsd", 0.0).toString()))
-            }
-
-            "budget_updated" -> dao.putKv(KvEntity(KV_DAY_LIMIT, e.optDouble("dayLimitUsd").toString()))
 
             "error" -> {
                 val cid = e.optString("cid")

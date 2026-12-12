@@ -69,7 +69,7 @@ async function main() {
     setup: (d) => attachBusiness(d, { sdk: createFakeSdk({
       scripts: {
         // 发 "/script perm" 切换：需要审批的工具调用
-        perm: [{ text: '我先列一下目录。' }, { tool: 'Bash', input: { command: 'ls' }, result: 'README.md' }, { text: '有一个 README.md。' }, { cost: 0.02 }],
+        perm: [{ text: '我先列一下目录。' }, { tool: 'Bash', input: { command: 'ls' }, result: 'README.md' }, { text: '有一个 README.md。' }],
       },
     }), getApiKey: () => null, home, filesDir: path.join(home, '.mychat-files') }),
   });

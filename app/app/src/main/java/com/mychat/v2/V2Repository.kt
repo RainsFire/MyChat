@@ -177,7 +177,6 @@ class V2Repository(
         if (r.optString("type") == "error") throw V2Error(r.optString("code"), r.optString("message"))
         return r.getString("sid")
     }
-    suspend fun overrideBudget(newLimitUsd: Double) = request(JSONObject().put("type", "budget_override").put("newLimitUsd", newLimitUsd))
 
     // ---------------- 会话与消息 ----------------
 

@@ -19,7 +19,7 @@ const RELAY_PASSWORD = 'relay-password';
 const API_KEY_NAME = 'anthropic-api-key';
 
 /** 写进 plist 的环境变量（白名单，密码类一律不写） */
-const PASS_THROUGH = ['MYCHAT_RELAY_URL', 'MYCHAT_USER', 'MYCHAT_API_BASE_URL', 'MYCHAT_MODEL', 'MYCHAT_DAY_LIMIT_USD', 'MYCHAT_EXTRA_DENY', 'MYCHAT_FAKE_SDK', 'MYCHAT_DATA_DIR', 'MYCHAT_KEYSTORE'];
+const PASS_THROUGH = ['MYCHAT_RELAY_URL', 'MYCHAT_USER', 'MYCHAT_API_BASE_URL', 'MYCHAT_MODEL', 'MYCHAT_EXTRA_DENY', 'MYCHAT_FAKE_SDK', 'MYCHAT_DATA_DIR', 'MYCHAT_KEYSTORE'];
 
 function labelFor(env) {
   return env === 'production' ? 'com.mychat.agent.v2' : `com.mychat.agent.v2.${env}`;

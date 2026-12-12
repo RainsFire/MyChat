@@ -176,7 +176,7 @@ async function run() {
   fs.mkdirSync(path.join(home, 'proj'));
   const sdk = createFakeSdk({
     scripts: {
-      perm: [{ text: '我先列一下目录。' }, { tool: 'Bash', input: { command: 'ls' }, result: 'README.md' }, { text: '有一个 README.md。' }, { cost: 0.02 }],
+      perm: [{ text: '我先列一下目录。' }, { tool: 'Bash', input: { command: 'ls' }, result: 'README.md' }, { text: '有一个 README.md。' }],
     },
   });
   const daemon = new AgentDaemon({
@@ -268,7 +268,6 @@ async function run() {
       A.sendInner({ v: 2, type: 'permission_response', cid: 'c-perm', reqId: req.reqId, inputHash: req.inputHash, decision: 'allow' });
       const done = await A.takeInner((m) => m.type === 'turn_complete', 'turn_complete');
       assert.strictEqual(done.outcome, 'completed');
-      assert.strictEqual(done.costUsd.toFixed(2), '0.02');
       assert.strictEqual(A.seen.filter((m) => m.type === 'tool_result').pop().summary, 'README.md');
       const blocks = A.seen.filter((m) => m.type === 'assistant_block' && m.turnId === done.turnId).map((m) => [m.blockNo, m.text]);
       assert.deepStrictEqual(blocks, [[1, '我先列一下目录。'], [2, '有一个 README.md。']]);
@@ -285,12 +284,11 @@ async function run() {
       assert.strictEqual(e.code, 'path_denied');
     });
 
-    await test('settings_info：当日费用、上限', async () => {
+    await test('settings_info：拒绝列表', async () => {
       A.sendInner({ v: 2, type: 'settings_info', cid: 'c-info' });
       const info = await A.takeInner((m) => m.type === 'settings_info_result', 'settings_info_result');
-      assert.strictEqual(info.dayLimitUsd, 5);
       assert.ok(info.denyList.includes('~/.ssh'));
-      assert.ok(info.dayCostUsd > 0.019);
+      assert.ok(!('dayCostUsd' in info) && !('dayLimitUsd' in info));
     });
 
     await test('控制套接字 status / devices', async () => {

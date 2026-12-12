@@ -424,7 +424,6 @@ private fun Step(n: Int, text: String, extra: (@Composable () -> Unit)? = null) 
 private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings: () -> Unit) {
     val sessions by vm.sessions.collectAsState()
     val conn by vm.connection.collectAsState()
-    val dayCost by vm.dayCost.collectAsState()
     val statusMap by vm.status.collectAsState()
     var picking by remember { mutableStateOf(false) }
     LaunchedEffect(conn.state) { if (conn.state == ConnState.CONNECTED) vm.refreshSessions() }
@@ -449,7 +448,6 @@ private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings
             }
             Row(Modifier.padding(start = Gap.page, end = Gap.page, top = Gap.xs, bottom = Gap.m), horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
                 Pill(if (conn.state == ConnState.CONNECTED) "Mac 已连接" else connLabel(conn.state, conn.detail), connTone(conn.state, conn.detail))
-                dayCost?.let { Pill("今日 $%.2f".format(it)) }
             }
             if (sessions.isEmpty()) {
                 CenterMessage(Icons.Rounded.Folder, "还没有会话", "点右下角「新会话」，选一个项目目录，Claude 就会在那里工作。", Modifier.weight(1f).padding(bottom = 80.dp))
@@ -484,7 +482,6 @@ private fun SessionsScreen(vm: V2ViewModel, onOpen: (String) -> Unit, onSettings
                                     busy -> Pill("运行中", Tone.Busy)
                                     else -> Text(relativeTime(s.lastActiveAt), style = MaterialTheme.typography.labelSmall)
                                 }
-                                if (s.costUsd >= 0.005 && !busy && !waiting) Text("$%.2f".format(s.costUsd), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -875,13 +872,11 @@ private fun sendMeta(i: ChatItemEntity): Pair<String, Tone>? = when (i.sendState
         null -> null
         "interrupted" -> "已停止" to Tone.Idle
         "errored" -> "执行出错" to Tone.Error
-        "budget_exceeded" -> "超出费用上限，已停止" to Tone.Error
         "session_crashed" -> "会话崩溃" to Tone.Error
         "agent_restarted" -> "Mac 端重启，已中断" to Tone.Error
         else -> i.note to Tone.Idle
     }
     "REJECTED" -> "未执行：" + when (i.note) {
-        "daily_budget_exceeded" -> "今日费用已达上限"
         "settings_pending" -> "等待确认设置文件"
         "session_failed" -> "会话出错"
         "too_many_active" -> "同时活跃的会话太多"
@@ -1267,8 +1262,6 @@ private fun SettingsScreen(vm: V2ViewModel, onBack: () -> Unit, onLogout: () -> 
     val conn by vm.connection.collectAsState()
     var info by remember { mutableStateOf<JSONObject?>(null) }
     var confirmUnpair by remember { mutableStateOf(false) }
-    var editLimit by remember { mutableStateOf(false) }
-    var limit by remember { mutableStateOf("") }
     var showDeny by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     BackHandler(onBack = onBack)
@@ -1286,41 +1279,6 @@ private fun SettingsScreen(vm: V2ViewModel, onBack: () -> Unit, onLogout: () -> 
                 ListRow("Mac", connLabel(conn.state, conn.detail), leading = { IconTile(Icons.Rounded.Laptop, size = 36.dp) }, trailing = { StatusDot(connTone(conn.state, conn.detail), 8.dp) })
                 InsetDivider()
                 ListRow("本机指纹", vm.fingerprint, leading = { IconTile(Icons.Rounded.Lock, size = 36.dp) }, monoSubtitle = true)
-            }
-
-            SectionLabel("今日费用")
-            SectionCard(spacing = Gap.m) {
-                val cost = info?.optDouble("dayCostUsd") ?: 0.0
-                val lim = info?.optDouble("dayLimitUsd") ?: 0.0
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
-                        Text("$%.2f".format(cost), style = MaterialTheme.typography.headlineMedium)
-                        Spacer(Modifier.width(6.dp))
-                        Text("/ $%.2f".format(lim), style = MaterialTheme.typography.bodyMedium.copy(color = T.muted), modifier = Modifier.padding(bottom = 4.dp))
-                    }
-                    Text(
-                        if (editLimit) "收起" else "调整上限", style = MaterialTheme.typography.labelMedium.copy(color = T.accent, fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { editLimit = !editLimit; limit = "%.2f".format(lim) }.padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
-                }
-                val frac = if (lim > 0) (cost / lim).toFloat().coerceIn(0f, 1f) else 0f
-                LinearProgressIndicator(
-                    progress = { frac }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-                    color = if (frac > 0.85f) T.danger else T.accent, trackColor = T.surfaceAlt,
-                )
-                Text("按 Mac 本地时间计算，每天 0 点清零", style = MaterialTheme.typography.bodySmall)
-                AnimatedVisibility(editLimit) {
-                    Row(Modifier.padding(top = Gap.xs), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Gap.s)) {
-                        AppTextField(limit, { limit = it }, "今日上限（美元）", Modifier.weight(1f), keyboardType = KeyboardType.Decimal)
-                        PrimaryButton("保存", {
-                            limit.toDoubleOrNull()?.let { v ->
-                                vm.overrideBudget(v)
-                                editLimit = false
-                                scope.launch { delay(500); info = vm.settingsInfo() }
-                            }
-                        }, Modifier.width(84.dp), enabled = limit.toDoubleOrNull() != null)
-                    }
-                }
             }
 
             val allow = info?.optJSONArray("effectiveAllow")

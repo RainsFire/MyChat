@@ -20,7 +20,6 @@
  *   MYCHAT_DATA_DIR     覆盖数据目录（测试用）
  *   MYCHAT_KEYSTORE=file  密钥存在数据目录的文件里而不是钥匙串（仅测试用）
  *   MYCHAT_FAKE_SDK=1   使用假 SDK，不调用 API、不读取 API key（9.1）
- *   MYCHAT_DAY_LIMIT_USD  当日费用上限，默认 5（D8）
  *   MYCHAT_API_BASE_URL   兼容 Anthropic API 的第三方接口地址（不设置就用官方 API）
  *   MYCHAT_MODEL          默认模型；用第三方接口时必须设置，且只能用这个模型
  *   MYCHAT_EXTRA_DENY   额外的拒绝路径，逗号分隔（相对主目录或绝对路径）
@@ -112,7 +111,6 @@ async function runDaemon(cfg) {
       attachBusiness(d, {
         sdk,
         getApiKey: () => (fake ? null : apiKey), // 假 SDK 模式拒绝读取 API key（9.1）
-        dayLimitUsd: Number(process.env.MYCHAT_DAY_LIMIT_USD) || undefined,
         extraDeny: (process.env.MYCHAT_EXTRA_DENY || '').split(',').map((x) => x.trim()).filter(Boolean),
         baseUrl: cfg.apiBaseUrl,
         defaultModel: cfg.model,

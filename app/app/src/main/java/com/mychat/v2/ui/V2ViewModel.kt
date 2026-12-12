@@ -42,8 +42,6 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
     val sessions: StateFlow<List<SessionEntity>> = dao.sessionsFlow().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val pendingRequests: StateFlow<List<RequestEntity>> = dao.pendingRequestsFlow().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val pendingReviews: StateFlow<List<SettingsReviewEntity>> = dao.pendingReviewsFlow().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val dayCost: StateFlow<Double?> = dao.kvFlow(V2Store.KV_DAY_COST).map { it?.toDoubleOrNull() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    val dayLimit: StateFlow<Double?> = dao.kvFlow(V2Store.KV_DAY_LIMIT).map { it?.toDoubleOrNull() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val currentSid = MutableStateFlow<String?>(null)
     val items: StateFlow<List<ChatItemEntity>> = currentSid.flatMapLatest { sid -> if (sid == null) flowOf(emptyList()) else dao.itemsFlow(sid) }
@@ -179,7 +177,6 @@ class V2ViewModel @Inject constructor(app: Application, val repo: V2Repository) 
 
     suspend fun settingsInfo(): JSONObject? = runCatching { repo.settingsInfo() }.getOrNull()
 
-    fun overrideBudget(v: Double) = viewModelScope.launch { runCatching { repo.overrideBudget(v) } }
 
     // ---------------- 审批 / 提问 / 设置确认 ----------------
 
