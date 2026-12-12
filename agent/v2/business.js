@@ -37,6 +37,7 @@ function attachBusiness(daemon, opts) {
     baseUrl: opts.baseUrl,
     defaultModel: opts.defaultModel,
     filesDir: opts.filesDir || path.join(os.homedir(), '.mychat-files'),
+    mcpConfigFile: daemon.opts.dataDir ? path.join(daemon.opts.dataDir, 'mcp.json') : null,
     home: opts.home,
     pathGuard,
     settings,

@@ -126,6 +126,8 @@ class SessionManager {
     this.settings = opts.settings || { check: () => ({ pending: false, settingSources: [] }) };
     this.pathGuard = opts.pathGuard || { disallowedTools: () => [] };
     this.filesDir = opts.filesDir || path.join(os.homedir(), '.mychat-files');
+    /** Agent 级 MCP 配置（<dataDir>/mcp.json，格式同 .mcp.json：{"mcpServers": {...}}）；每次会话启动时读取，改了不用重启 */
+    this.mcpConfigFile = opts.mcpConfigFile || null;
     this.home = opts.home || os.homedir();
     this.clock = opts.clock || realClock;
     this.log = opts.log || console;
@@ -412,20 +414,57 @@ class SessionManager {
   }
 
   sessionCreate(msg) {
-    let cwd;
     try {
-      cwd = this._checkCwd(msg.cwd);
+      this._create(msg, msg.cid);
     } catch (e) {
       return this._err(e.code || 'invalid_request', e.message, msg);
     }
+    return undefined;
+  }
+
+  /** 校验并新建会话，推送 session_created；返回 sid。参数有误抛异常（带 code） */
+  _create(msg, cid) {
+    const cwd = this._checkCwd(msg.cwd);
     const mode = msg.mode === undefined ? 'default' : msg.mode; // MD-08：显式 default
-    if (!MODES.includes(mode)) return this._err('invalid_request', 'bad mode', msg);
+    if (!MODES.includes(mode)) throw Object.assign(new Error('bad mode'), { code: 'invalid_request' });
     const model = this._effectiveModel(typeof msg.model === 'string' && msg.model ? msg.model : this.defaultModel);
     const sid = crypto.randomUUID();
     this.q.insert.run({ sid, title: typeof msg.title === 'string' ? msg.title.slice(0, 200) : null, cwd, model, mode, sandbox: msg.sandbox ? 1 : 0, now: this.clock.now() });
-    this.channel.emit({ type: 'session_created', cid: msg.cid, sid });
+    this.channel.emit({ type: 'session_created', cid, sid, session: this._public(this.q.get.get(sid)) });
     this._status(this._rt(sid));
-    return undefined;
+    return sid;
+  }
+
+  // ------------------------------------------------------------ 本机控制
+  // Mac 上的 Claude 通过控制套接字（仅本机、仅当前用户可连）新建会话、发消息；手机上实时可见，可随时插话或停止。
+
+  /** 新建会话；返回 sid。出错抛异常（code 同手机端错误码） */
+  localCreate({ cwd, mode = 'default', title = null }) {
+    return this._create({ cwd, mode, title }, null);
+  }
+
+  /** 以「来自 Mac」的身份发一条消息：先推送 user_echo（手机据此显示这条消息），再按手机消息同样的流程入队 */
+  localSay({ sid, text }) {
+    if (!this.q.get.get(sid)) throw Object.assign(new Error('会话不存在'), { code: 'session_not_found' });
+    if (typeof text !== 'string' || !text.trim()) throw Object.assign(new Error('消息为空'), { code: 'invalid_request' });
+    const cid = crypto.randomUUID();
+    this.channel.emit({ type: 'user_echo', sid, cid, text, origin: 'mac' });
+    this.userMessage({ sid, cid, text });
+    return cid;
+  }
+
+  /** 会话当前状态（供本机轮询「是否做完」） */
+  localStatus(sid) {
+    const row = this.q.get.get(sid);
+    if (!row) throw Object.assign(new Error('会话不存在'), { code: 'session_not_found' });
+    const r = this.rt.get(sid);
+    return {
+      sid, cwd: row.cwd, mode: row.mode, model: row.model,
+      state: r ? r.state : row.failed ? S.FAILED : S.CLOSED,
+      busy: Boolean(r && r.turn), turnState: r && r.turn ? r.turn.state : null,
+      queued: this.q.queueCount.get(sid).n, pendingApprovals: this.broker.pendingCount(sid),
+      sdkSessionId: row.sdk_session_id || null,
+    };
   }
 
   /**
@@ -557,6 +596,25 @@ class SessionManager {
    * CLOSED / CRASHED → (SETTINGS_PENDING) → STARTING → IDLE
    * @returns {Promise<boolean>} 是否进入 IDLE
    */
+  /** 读取 Agent 级 MCP 配置；文件不存在返回 undefined，内容有误记日志并忽略（不影响会话启动） */
+  _mcpServers() {
+    if (!this.mcpConfigFile) return undefined;
+    let txt;
+    try {
+      txt = fs.readFileSync(this.mcpConfigFile, 'utf8');
+    } catch (e) {
+      if (e.code !== 'ENOENT') this.log.warn(`[SESSION] 读取 MCP 配置失败：${e.message}`);
+      return undefined;
+    }
+    try {
+      const servers = JSON.parse(txt).mcpServers;
+      if (servers && typeof servers === 'object' && !Array.isArray(servers) && Object.keys(servers).length) return servers;
+    } catch (e) {
+      this.log.warn(`[SESSION] MCP 配置不是合法 JSON，已忽略：${e.message}`);
+    }
+    return undefined;
+  }
+
   async _start(r) {
     const row = this.q.get.get(r.sid);
     if (this._activeCount() >= this.maxActive && !(await this._evictOne())) {
@@ -572,7 +630,9 @@ class SessionManager {
 
     this._to(r, S.STARTING);
     const apiKey = this.getApiKey();
+    const mcpServers = this._mcpServers();
     const options = {
+      ...(mcpServers ? { mcpServers } : {}),
       cwd: row.cwd,
       model: this._effectiveModel(row.model),
       permissionMode: sdkMode(row.mode), // 必须显式传入（4.2）；「全部放行」由 Agent 实现，见 sdkMode

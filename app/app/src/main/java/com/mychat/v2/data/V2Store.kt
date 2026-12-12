@@ -176,7 +176,24 @@ class V2Store(
         when (e.optString("type")) {
             "received" -> advance(e.optString("cid"), "DELIVERED", null)
 
-            "session_created" -> dao.putSession((dao.session(e.getString("sid")) ?: SessionEntity(e.getString("sid"))).copy(lastActiveAt = now()))
+            "session_created" -> {
+                val old = dao.session(e.getString("sid")) ?: SessionEntity(e.getString("sid"))
+                // 新版 Agent 会带上会话信息（Mac 上新建的会话手机端也能直接显示目录、模式）
+                val info = e.optJSONObject("session")
+                dao.putSession(
+                    if (info == null) old.copy(lastActiveAt = now())
+                    else old.copy(title = info.str("title") ?: old.title, cwd = info.str("cwd") ?: old.cwd, model = info.str("model") ?: old.model, mode = info.str("mode") ?: old.mode, lastActiveAt = now()),
+                )
+            }
+
+            // Mac 上发出的消息（例如由 Mac 上的 Claude 指挥会话）：手机没有这条，补一个已送达的用户消息
+            "user_echo" -> {
+                val cid = e.optString("cid")
+                if (sid != null && cid.isNotEmpty() && dao.itemByCid(cid) == null) {
+                    dao.insertItem(ChatItemEntity(sid = sid, kind = "user", ord = nextOrd(sid), text = e.optString("text"), cid = cid, sendState = "DELIVERED", createdAt = now()))
+                    touchSession(sid)
+                }
+            }
 
             "session_deleted" -> sid?.let { dao.deleteSession(it) }
 

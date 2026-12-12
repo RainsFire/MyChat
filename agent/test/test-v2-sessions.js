@@ -39,7 +39,7 @@ const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mychat-home-
 const PROJ = path.join(HOME, 'proj');
 fs.mkdirSync(PROJ);
 
-function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), sdk, pathGuard, settings, maxActive, baseUrl, defaultModel } = {}) {
+function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), sdk, pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile } = {}) {
   const events = [];
   const logs = [];
   const log = { info() {}, warn: (m) => logs.push(m), error: (m) => logs.push(m) };
@@ -47,7 +47,7 @@ function setup({ sdkCfg = {}, db = openDb(':memory:'), clock = new FakeClock(), 
   let mgr;
   const broker = new ApprovalBroker({ db, channel, clock, log: quiet, onPendingChange: (sid, n) => mgr && mgr.onPendingChange(sid, n) });
   sdk = sdk || createFakeSdk(sdkCfg);
-  mgr = new SessionManager({ db, channel, broker, sdk, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel });
+  mgr = new SessionManager({ db, channel, broker, sdk, clock, log, home: HOME, filesDir: path.join(HOME, '.mychat-files'), pathGuard, settings, maxActive, baseUrl, defaultModel, mcpConfigFile });
   const h = mgr.handlers();
   let n = 0;
   const ctx = {
@@ -617,6 +617,46 @@ async function run() {
     await t.turn(sid, 'go');
     const seq = t.of('status').filter((e) => e.sid === sid && e.busy).map((e) => e.turnState).filter((s, i, a) => s !== a[i - 1]);
     assert.deepStrictEqual(seq.filter((s) => ['SUBMITTED', 'TOOL_RUNNING', 'STREAMING'].includes(s)), ['SUBMITTED', 'TOOL_RUNNING', 'STREAMING']);
+  });
+
+  await test('MCP：读取 <dataDir>/mcp.json 传给 SDK；改了下次启动生效；缺失 / 内容有误不影响启动', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-'));
+    const f = path.join(dir, 'mcp.json');
+    const t = setup({ mcpConfigFile: f });
+    const sid = await t.create({});
+    await t.turn(sid, 'a');
+    assert.strictEqual(t.lastQuery()._fake.options.mcpServers, undefined, '没有文件时不传');
+    const cfg = { mcpServers: { browser: { type: 'stdio', command: '/bin/echo', args: ['x'] } } };
+    fs.writeFileSync(f, JSON.stringify(cfg));
+    const sid2 = await t.create({});
+    await t.turn(sid2, 'b');
+    assert.deepStrictEqual(t.lastQuery()._fake.options.mcpServers, cfg.mcpServers);
+    fs.writeFileSync(f, '{坏的');
+    const sid3 = await t.create({});
+    await t.turn(sid3, 'c');
+    assert.strictEqual(t.lastQuery()._fake.options.mcpServers, undefined);
+    assert.ok(t.logs.some((m) => m.includes('MCP 配置不是合法 JSON')));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await test('本机控制：localCreate 推送带会话信息的 session_created；localSay 先推 user_echo 再按正常流程执行；localStatus 反映忙闲', async () => {
+    const t = setup({ sdkCfg: { scripts: { a: [{ text: '好的' }] }, defaultScript: 'a' } });
+    const sid = t.mgr.localCreate({ cwd: HOME, mode: 'bypassPermissions', title: '[Claude] 评测' });
+    const created = t.of('session_created').find((e) => e.sid === sid);
+    assert.strictEqual(created.session.title, '[Claude] 评测');
+    assert.strictEqual(created.session.mode, 'bypassPermissions');
+    assert.throws(() => t.mgr.localCreate({ cwd: '/definitely/not/here' }), (e) => Boolean(e.code));
+    assert.throws(() => t.mgr.localSay({ sid: 'nope', text: 'x' }), (e) => e.code === 'session_not_found');
+    assert.throws(() => t.mgr.localSay({ sid, text: '  ' }), (e) => e.code === 'invalid_request');
+    const cid = t.mgr.localSay({ sid, text: '[Claude] 你好' });
+    const echo = t.of('user_echo').find((e) => e.cid === cid);
+    assert.deepStrictEqual([echo.sid, echo.text, echo.origin], [sid, '[Claude] 你好', 'mac']);
+    await t.until(() => t.events.some((e) => e.type === 'turn_complete' && e.cids.includes(cid)), 'turn_complete');
+    const done = t.of('turn_complete').find((e) => e.cids && e.cids.includes(cid));
+    assert.strictEqual(done.outcome, 'completed');
+    const st = t.mgr.localStatus(sid);
+    assert.strictEqual(st.busy, false);
+    assert.strictEqual(st.mode, 'bypassPermissions');
   });
 
   console.log(results.join('\n'));

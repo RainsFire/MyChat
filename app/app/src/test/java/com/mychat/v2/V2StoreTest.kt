@@ -88,6 +88,24 @@ class V2StoreTest {
     }
 
     @Test
+    fun macOriginatedSessionAndMessage_showOnPhone() {
+        val info = JSONObject().put("sid", sid).put("title", "[Claude] 评测").put("cwd", "/Users/a/eval").put("mode", "bypassPermissions").put("model", "glm-5.3")
+        commit(ev("session_created", "cid" to JSONObject.NULL, "session" to info))
+        val s = db.dao().session(sid)!!
+        assertEquals("[Claude] 评测", s.title)
+        assertEquals("/Users/a/eval", s.cwd)
+        assertEquals("bypassPermissions", s.mode)
+        commit(ev("user_echo", "cid" to "m1", "text" to "[Claude] 任务 1", "origin" to "mac"))
+        commit(ev("user_echo", "cid" to "m1", "text" to "[Claude] 任务 1", "origin" to "mac")) // 重放不重复
+        val u = items().filter { it.kind == "user" }
+        assertEquals(1, u.size)
+        assertEquals("[Claude] 任务 1", u[0].text)
+        assertEquals("DELIVERED", u[0].sendState)
+        commit(ev("turn_start", "turnId" to "t1", "cids" to JSONArray().put("m1")))
+        assertEquals("PROCESSING", items().first { it.kind == "user" }.sendState)
+    }
+
+    @Test
     fun commitIsAtomic_failingEventDoesNotAdvanceLastSeq() {
         commit(ev("session_created", "cid" to "c0"))
         try {

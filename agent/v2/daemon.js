@@ -224,6 +224,23 @@ class AgentDaemon {
         conn.send({ event: 'done', announced: Boolean(m), peer: this.link.state });
         return;
       }
+      case 'session-new':
+      case 'say':
+      case 'session-status': {
+        const s = this.business?.sessions;
+        if (!s) return conn.send({ event: 'error', message: '业务层未启动' });
+        try {
+          if (cmd.cmd === 'session-new') conn.send({ event: 'done', sid: s.localCreate({ cwd: cmd.cwd, mode: cmd.mode, title: cmd.title }) });
+          else if (cmd.cmd === 'say') {
+            const cid = s.localSay({ sid: String(cmd.sid || ''), text: cmd.text });
+            this.log.info(`[CONTROL] 本机发消息到会话 ${String(cmd.sid).slice(0, 8)}（${cmd.text.length} 字）`);
+            conn.send({ event: 'done', cid });
+          } else conn.send({ event: 'done', ...s.localStatus(String(cmd.sid || '')) });
+        } catch (e) {
+          conn.send({ event: 'error', message: `${e.code || 'error'}: ${e.message}` });
+        }
+        return;
+      }
       case 'status':
         conn.send({ event: 'done', relay: this.relay.state, peer: this.link.state, device: this.link.deviceId, tampered: !this.trustedStore });
         return;

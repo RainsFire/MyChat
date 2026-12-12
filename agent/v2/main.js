@@ -237,6 +237,21 @@ async function main() {
       }
       return undefined;
     }
+    // 本机指挥会话（手机上实时可见）：
+    //   session-new <cwd> [mode] [title]   → 打印 sid
+    //   say <sid>                          → 消息正文从 stdin 读
+    //   session-status <sid>               → JSON
+    case 'session-new': {
+      const [, , cwd, mode, ...title] = process.argv.slice(1);
+      return simple(cfg, { cmd: 'session-new', cwd: path.resolve(cwd || '.'), mode: mode || 'default', title: title.join(' ') || null }, (ev) => console.log(ev.sid));
+    }
+    case 'say': {
+      const chunks = [];
+      for await (const c of process.stdin) chunks.push(c);
+      return simple(cfg, { cmd: 'say', sid: arg, text: Buffer.concat(chunks).toString('utf8').trim() }, (ev) => console.log(ev.cid));
+    }
+    case 'session-status':
+      return simple(cfg, { cmd: 'session-status', sid: arg }, (ev) => { const { event, ...rest } = ev; console.log(JSON.stringify(rest)); });
     case 'status':
       return simple(cfg, { cmd: 'status' }, (ev) => {
         console.log(`relay: ${ev.relay}\n手机:  ${ev.peer}${ev.device ? `（${ev.device}）` : ''}`);
